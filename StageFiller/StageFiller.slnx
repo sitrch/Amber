@@ -1,0 +1,12 @@
+<Solution>
+  <Project Path="StageFiller/StageFiller.csproj" />
+  <Project Path="StageFiller.Tests/StageFiller.Tests.csproj">
+    <Build Solution="ReleaseSingleFile|*" Project="false" />
+  </Project>
+  <Configurations>
+    <BuildType Name="Debug" />
+    <BuildType Name="Release" />
+    <BuildType Name="ReleaseSingleFile" />
+    <Platform Name="Any CPU" />
+  </Configurations>
+</Solution>

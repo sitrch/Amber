@@ -1,0 +1,12 @@
+# Ignore Visual Studio and build directories
+.vs/
+bin/
+obj/
+LinearCutWpf.Tests/bin/
+LinearCutWpf.Tests/obj/
+
+# Ignore logs
+debug_log.txt
+
+# CodeIndexMcp data
+.codeindex/

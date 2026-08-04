@@ -1,0 +1,3 @@
+﻿label	type	x	y	w	h
+origin_main	window	-9	-9	1938	1158
+btn_load	System.Windows.Automation.ControlType	16	158	757	50

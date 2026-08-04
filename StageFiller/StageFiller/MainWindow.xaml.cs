@@ -1,0 +1,390 @@
+﻿using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Data;
+using Microsoft.Win32;
+using Amber.Shared.Models;
+using Amber.Shared.Services;
+using Amber.Shared.UI;
+
+namespace StageFiller;
+
+public partial class MainWindow : Window
+{
+    private readonly MainViewModel _vm;
+    private ResultWindow _resultWindow;
+
+    private readonly HashSet<string> _selectedGroups = new();
+    private readonly Dictionary<string, Border> _groupHeaderBorders = new();
+    private static readonly Brush SelectedGroupBrush = new SolidColorBrush(Color.FromRgb(0xCA, 0xE5, 0xFF));
+    private static readonly Brush MultiOnBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0x28, 0x28));
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        _vm = new MainViewModel();
+        DataContext = _vm;
+        RestoreLayout();
+        RuleSetsGrid.SelectionChanged += OnRuleSetsSelectionChanged;
+    }
+
+    private void ColumnSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        if (mainGrid.ColumnDefinitions.Count > 0)
+        {
+            LayoutStore.SetDouble("LeftColumnWidth", mainGrid.ColumnDefinitions[0].Width.Value);
+            LayoutStore.Save();
+        }
+    }
+
+    private void RestoreLayout()
+    {
+        var h0 = LayoutStore.GetDouble("RuleSets", 0);
+        if (h0 > 0)
+            ContentGrid.RowDefinitions[1].Height = new GridLength(h0);
+
+        var lw = LayoutStore.GetDouble("LeftColumnWidth", 0);
+        if (lw > 0 && mainGrid.ColumnDefinitions.Count > 0)
+            mainGrid.ColumnDefinitions[0].Width = new GridLength(lw);
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (_vm.HasUnsavedChanges)
+            SaveRules();
+        LayoutStore.SetDouble("RuleSets", ContentGrid.RowDefinitions[1].Height.Value);
+        if (mainGrid.ColumnDefinitions.Count > 0)
+            LayoutStore.SetDouble("LeftColumnWidth", mainGrid.ColumnDefinitions[0].Width.Value);
+        LayoutStore.Save();
+        base.OnClosing(e);
+    }
+
+    private void OnOpenFileClick(object sender, RoutedEventArgs e)
+    {
+        var dir = LayoutStore.GetString("XlsxDir", "");
+        var dlg = new OpenFileDialog { Filter = "Файлы данных|*.xlsx;*.sqlite|Excel|*.xlsx|SQLite|*.sqlite|Все файлы|*.*", InitialDirectory = dir };
+        if (dlg.ShowDialog() == true)
+        {
+            _vm.OpenFile(dlg.FileName);
+            LayoutStore.SetString("XlsxDir", Path.GetDirectoryName(dlg.FileName));
+            LayoutStore.Save();
+        }
+    }
+
+    private void OnOpenRulesClick(object sender, RoutedEventArgs e)
+    {
+        var dir = LayoutStore.GetString("RulesDir", "");
+        var dlg = new OpenFileDialog { Filter = "JSON|*.json|Все файлы|*.*", InitialDirectory = dir };
+        if (dlg.ShowDialog() == true)
+        {
+            _vm.OpenRulesFile(dlg.FileName);
+            LayoutStore.SetString("RulesDir", Path.GetDirectoryName(dlg.FileName));
+            LayoutStore.Save();
+        }
+    }
+
+    private void OnSaveRulesClick(object sender, RoutedEventArgs e) => SaveRules();
+
+    private void SaveRules()
+    {
+        if (_vm.HasRulesFilePath)
+        {
+            _vm.SaveRules();
+        }
+        else
+        {
+            var dir = LayoutStore.GetString("RulesDir", "");
+            var dlg = new SaveFileDialog { Filter = "JSON|*.json", FileName = "rulesets.json", InitialDirectory = dir };
+            if (dlg.ShowDialog() == true)
+            {
+                _vm.SaveRulesAs(dlg.FileName);
+                LayoutStore.SetString("RulesDir", Path.GetDirectoryName(dlg.FileName));
+                LayoutStore.Save();
+            }
+        }
+    }
+
+    private void OnAddRuleSetClick(object sender, RoutedEventArgs e) => AddNewRuleSet();
+
+    private void AddNewRuleSet()
+    {
+        var src = _vm.GetDropdownSources();
+        var win = new RuleSetEditWindow(new RuleSet(),
+            src.Planes, src.Floors, src.Racks, src.Placements, src.Sets)
+        { Owner = this };
+        if (win.ShowDialog() == true)
+        {
+            var result = win.GetResult();
+            _vm.AddRuleSet(result);
+            _vm.SelectedRuleSet = result;
+            _vm.MarkDirty();
+        }
+    }
+
+    private void OnEditRuleSetClick(object sender, RoutedEventArgs e)
+    {
+        if (_vm.SelectedRuleSet == null) return;
+        var src = _vm.GetDropdownSources();
+        var clone = _vm.SelectedRuleSet.Clone();
+        var win = new RuleSetEditWindow(clone,
+            src.Planes, src.Floors, src.Racks, src.Placements, src.Sets)
+        { Owner = this };
+        if (win.ShowDialog() == true)
+        {
+            var result = win.GetResult();
+            var idx = _vm.RuleSets.IndexOf(_vm.SelectedRuleSet);
+            _vm.RuleSets[idx] = result;
+            _vm.SelectedRuleSet = result;
+            _vm.MarkDirty();
+        }
+    }
+
+    private void OnDeleteRuleSetClick(object sender, RoutedEventArgs e) => DeleteSelectedRuleSets();
+
+    private void DeleteSelectedRuleSets()
+    {
+        var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
+        if (selected.Count == 0) return;
+        var msg = selected.Count == 1
+            ? $"Удалить набор правил «{selected[0].Name}»?"
+            : $"Удалить выбранные наборы правил ({selected.Count} шт.)?";
+        if (MessageBox.Show(msg, "Подтверждение удаления",
+            MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+        foreach (var rs in selected)
+            _vm.RuleSets.Remove(rs);
+        _vm.SelectedRuleSet = null;
+        _vm.MarkDirty();
+    }
+
+    private void DuplicateSelectedRuleSets()
+    {
+        var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
+        if (selected.Count == 0) return;
+        foreach (var rs in selected)
+        {
+            var clone = rs.Clone();
+            clone.Name = rs.Name + " (копия)";
+            _vm.AddRuleSet(clone);
+        }
+        _vm.MarkDirty();
+    }
+
+    private void OnRuleSetsPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Delete && RuleSetsGrid.SelectedItems.Count > 0)
+        {
+            DeleteSelectedRuleSets();
+            e.Handled = true;
+        }
+    }
+
+    private void OnRuleSetsPreviewRightMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source) return;
+        var row = FindAncestor<DataGridRow>(source);
+        if (row?.Item is not RuleSet rs) return;
+        if (RuleSetsGrid.SelectedItems.Contains(rs)) return;
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
+            return;
+        RuleSetsGrid.SelectedItems.Clear();
+        RuleSetsGrid.SelectedItem = rs;
+    }
+
+    private static T FindAncestor<T>(DependencyObject d) where T : DependencyObject
+    {
+        while (d != null && d is not T)
+            d = VisualTreeHelper.GetParent(d);
+        return d as T;
+    }
+
+    private void OnContextCreate(object sender, RoutedEventArgs e) => AddNewRuleSet();
+    private void OnContextEdit(object sender, RoutedEventArgs e) => OnEditRuleSetClick(sender, e);
+    private void OnContextDuplicate(object sender, RoutedEventArgs e) => DuplicateSelectedRuleSets();
+    private void OnContextDelete(object sender, RoutedEventArgs e) => DeleteSelectedRuleSets();
+
+    private void OnContextAssignGroup(object sender, RoutedEventArgs e)
+    {
+        var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
+        if (selected.Count == 0) return;
+        var currentGroup = selected[0].Group ?? "";
+        var win = new GroupAssignWindow(currentGroup, _vm.GetGroups()) { Owner = this };
+        if (win.ShowDialog() == true)
+            _vm.AssignGroup(selected, win.SelectedGroup);
+    }
+
+    private void OnMoveUpClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedGroups.Count > 0)
+            _vm.MoveGroups(_selectedGroups.ToList(), -1);
+        else
+        {
+            var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
+            if (selected.Count > 0)
+                _vm.MoveItems(selected, -1);
+        }
+    }
+
+    private void OnMoveDownClick(object sender, RoutedEventArgs e)
+    {
+        if (_selectedGroups.Count > 0)
+            _vm.MoveGroups(_selectedGroups.ToList(), 1);
+        else
+        {
+            var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
+            if (selected.Count > 0)
+                _vm.MoveItems(selected, 1);
+        }
+    }
+
+    private void OnGroupHeaderBorderLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Border border) return;
+        var exp = FindAncestor<Expander>(border);
+        if (exp?.DataContext is not CollectionViewGroup cvg) return;
+        var name = cvg.Name as string ?? "";
+        _groupHeaderBorders[name] = border;
+        border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
+        border.Unloaded += OnGroupHeaderBorderUnloaded;
+    }
+
+    private void OnGroupHeaderBorderUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Border border) return;
+        var exp = FindAncestor<Expander>(border);
+        if (exp?.DataContext is CollectionViewGroup cvg)
+            _groupHeaderBorders.Remove(cvg.Name as string ?? "");
+        border.Unloaded -= OnGroupHeaderBorderUnloaded;
+    }
+
+    private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not Border border) return;
+        var exp = FindAncestor<Expander>(border);
+        if (exp?.DataContext is not CollectionViewGroup cvg) return;
+        var name = cvg.Name as string ?? "";
+
+        e.Handled = true;
+
+        RuleSetsGrid.SelectedItems.Clear();
+
+        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        {
+            if (!_selectedGroups.Remove(name))
+                _selectedGroups.Add(name);
+        }
+        else
+        {
+            _selectedGroups.Clear();
+            _selectedGroups.Add(name);
+        }
+
+        UpdateGroupVisuals();
+    }
+
+    private void OnRuleSetsSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (e.AddedItems.Count > 0 && _selectedGroups.Count > 0)
+        {
+            _selectedGroups.Clear();
+            UpdateGroupVisuals();
+        }
+    }
+
+    private void UpdateGroupVisuals()
+    {
+        foreach (var (name, border) in _groupHeaderBorders)
+            if (border != null)
+                border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
+    }
+
+    private void OnGroupHeaderLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        {
+            var name = cvg.Name as string ?? "";
+            exp.IsExpanded = !_vm.CollapsedGroups.Contains(name);
+        }
+    }
+
+    private void OnGroupExpanded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        {
+            var name = cvg.Name as string ?? "";
+            if (_vm.CollapsedGroups.Remove(name))
+                _vm.SaveCollapsedGroups();
+        }
+    }
+
+    private void OnGroupCollapsed(object sender, RoutedEventArgs e)
+    {
+        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        {
+            var name = cvg.Name as string ?? "";
+            if (_vm.CollapsedGroups.Add(name))
+                _vm.SaveCollapsedGroups();
+        }
+    }
+
+    private void OnRuleSetEnabledChanged(object sender, RoutedEventArgs e)
+    {
+        // ТЗ: эксклюзивность и stale-флаг — в VM (тестируется).
+        // В режиме «Несколько» остальные наборы не выключаются.
+        if (sender is CheckBox { DataContext: RuleSet rs })
+            _vm.SetRuleSetEnabled(rs, rs.IsEnabled);
+    }
+
+    private void OnMultiSelectToggleClick(object sender, RoutedEventArgs e)
+    {
+        _vm.MultiSelectEnabled = !_vm.MultiSelectEnabled;
+        UpdateMultiButton();
+    }
+
+    private void UpdateMultiButton()
+    {
+        if (_vm.MultiSelectEnabled)
+        {
+            MultiSelectButton.Background = MultiOnBrush;
+            MultiSelectButton.Foreground = Brushes.White;
+        }
+        else
+        {
+            // ponytail: null убирает текст кнопки (TextBlock.Foreground становится null) — ClearValue возвращает дефолт темы.
+            MultiSelectButton.ClearValue(Button.BackgroundProperty);
+            MultiSelectButton.ClearValue(Button.ForegroundProperty);
+        }
+    }
+
+    private void OnShowResultClick(object sender, RoutedEventArgs e)
+    {
+        if (!_vm.HasData)
+        {
+            MessageBox.Show("Сначала откройте файл .xlsx и выберите лист.", "Нет данных",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        if (_vm.EnabledRuleSetCount > 1)
+        {
+            MessageBox.Show($"Выбрано несколько наборов фильтров ({_vm.EnabledRuleSetCount} шт.).",
+                "Предупреждение", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        _vm.OnResultsShown();
+        UpdateMultiButton();
+        if (_resultWindow == null || !_resultWindow.IsLoaded)
+        {
+            _resultWindow = new ResultWindow(_vm) { Owner = null };
+            _resultWindow.Show();
+        }
+        else
+        {
+            _resultWindow.Activate();
+        }
+    }
+}

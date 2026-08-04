@@ -1,0 +1,21 @@
+# Build
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Agent tooling
+.vscode/
+.aider.conf.yml
+_global_config_opencode.json
+.codeindex/
+methods2.txt
+methods2params.txt
+
+# Runtime / data
+debug_log.txt
+*.sqlite
+Files/
+_encoding_backup/
+_encoding_report.txt

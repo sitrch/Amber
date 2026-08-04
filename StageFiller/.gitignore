@@ -1,0 +1,9 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+StageFiller.Tests/bin/
+StageFiller.Tests/obj/
+Files/Комплектующие_20260724.xlsx
+Files/Спецификации_20260723.xlsx

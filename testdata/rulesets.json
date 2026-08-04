@@ -1,0 +1,138 @@
+[
+  {
+    "Name": "Наборы Тип 8",
+    "Description": "Детали набора Тип 8",
+    "Group": "По наборам",
+    "OrderInGroup": 0,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": "Тип 8"
+      }
+    ]
+  },
+  {
+    "Name": "Наборы Тип 10",
+    "Description": "Детали набора Тип 10",
+    "Group": "По наборам",
+    "OrderInGroup": 1,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": "Тип 10"
+      }
+    ]
+  },
+  {
+    "Name": "ОК-1 / ОК-1.1",
+    "Description": "Детали оконных наборов",
+    "Group": "По наборам",
+    "OrderInGroup": 2,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": "ОК-1/ОК-1.1"
+      }
+    ]
+  },
+  {
+    "Name": "Листы 1–2 мм",
+    "Description": "Листовые детали",
+    "Group": "По наборам",
+    "OrderInGroup": 3,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": "Лист 1 мм/Лист 2 мм"
+      }
+    ]
+  },
+  {
+    "Name": "Этажи 2–10",
+    "Description": "Позиции нижних этажей",
+    "Group": "По позиции",
+    "OrderInGroup": 0,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "2",
+        "FloorEnd": "10",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": ""
+      }
+    ]
+  },
+  {
+    "Name": "Этажи 11–20",
+    "Description": "Позиции средних этажей",
+    "Group": "По позиции",
+    "OrderInGroup": 1,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "11",
+        "FloorEnd": "20",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": ""
+      }
+    ]
+  },
+  {
+    "Name": "Стойки 1–15",
+    "Description": "Левые стойки",
+    "Group": "По позиции",
+    "OrderInGroup": 2,
+    "Rules": [
+      {
+        "Plane": "",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "1",
+        "RackEnd": "15",
+        "Placements": "",
+        "Sets": ""
+      }
+    ]
+  },
+  {
+    "Name": "Плоскость (5-1)-(5-6)",
+    "Description": "Вся плоскость между осями 5-1 и 5-6",
+    "Group": "По позиции",
+    "OrderInGroup": 3,
+    "Rules": [
+      {
+        "Plane": "(5-1)-(5-6)",
+        "FloorStart": "",
+        "FloorEnd": "",
+        "RackStart": "",
+        "RackEnd": "",
+        "Placements": "",
+        "Sets": ""
+      }
+    ]
+  }
+]

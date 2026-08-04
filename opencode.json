@@ -1,0 +1,8 @@
+﻿{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "StageFiller/Docs/prompt-to-tests-methodology.md",
+    "StageFiller/Docs/ui-interaction-rules.md",
+    "StageFiller/Docs/delegation-rules.md"
+  ]
+}

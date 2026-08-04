@@ -1,0 +1,10 @@
+﻿label	type	x	y	w	h
+origin_main	window	273	133	1375	875
+btn_open_xlsx	System.Windows.Automation.ControlType	303	220	228	40
+btn_open_rules	System.Windows.Automation.ControlType	303	403	228	35
+rulesets_grid	System.Windows.Automation.ControlType	563	284	1055	457
+chk_enable	System.Windows.Automation.ControlType	593	340	20	20
+btn_result	System.Windows.Automation.ControlType	303	918	228	40
+origin_result	window	402	221	875	625
+result_grid	System.Windows.Automation.ControlType	411	323	857	514
+result_btn_save	System.Windows.Automation.ControlType	954	267	187	24
