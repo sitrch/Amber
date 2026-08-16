@@ -6,6 +6,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>LinearCut</AssemblyName>
     <RootNamespace>LinearCut</RootNamespace>
+    <ApplicationIcon>App.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.0" />
@@ -19,5 +20,8 @@
     <Compile Remove="LinearCut.Tests\**" />
     <Page Remove="LinearCut.Tests\**" />
     <None Remove="LinearCut.Tests\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="LinearCut.Tests" />
   </ItemGroup>
 </Project>

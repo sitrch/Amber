@@ -103,6 +103,36 @@ public class XlsxToSqliteImporterTests
         }
     }
 
+    [Fact]
+    public void Import_TrimsTextValues_ArticleWithLeadingAndTrailingSpaces()
+    {
+        // Регрессия: «F50.0703 », «  F50.0703» и «F50.0703» — один артикул, а не три.
+        using var fx = new XlsxFx();
+        fx.AddRow(1, headers: new[] { "Артикул", "Всего" });
+        fx.AddRow(2, new object[] { "F50.0703 ", 10 });
+        fx.AddRow(3, new object[] { "  F50.0703", 20 });
+        fx.AddRow(4, new object[] { "F50.0703", 30 });
+        var xlsxPath = fx.Save();
+
+        var dbPath = XlsxToSqliteImporter.Import(xlsxPath, "Лист1", StageColumns.Definitions);
+
+        try
+        {
+            using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT DISTINCT article FROM data";
+            using var rdr = cmd.ExecuteReader();
+            Assert.True(rdr.Read());
+            Assert.Equal("F50.0703", rdr["article"]);
+            Assert.False(rdr.Read());
+        }
+        finally
+        {
+            XlsxToSqliteImporter.CleanupDb(dbPath);
+        }
+    }
+
     private sealed class XlsxFx : IDisposable
     {
         private readonly XLWorkbook _wb;

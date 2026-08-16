@@ -14,7 +14,18 @@
 
 ### PresetModel
 Модель пресета настроек.
-- **Свойства:** `Name`, `TrimStart`, `TrimEnd`, `CutWidth`.
+- **Свойства:** `Name`, `TrimStart`, `TrimEnd`, `CutWidth`, `Algorithm` (`CutAlgorithm`, по умолчанию `FFD`).
+- **Свойство `AlgorithmName`** — read-only, короткое отображаемое имя алгоритма (через `CutAlgorithmExtensions.DisplayName()`), используется в таблице пресетов.
+- **Метод `Clone()`** — поверхностная копия; используется `MainWindow` для подмены алгоритма на FFD без мутации оригинала.
+
+### CutAlgorithm (enum)
+Алгоритм раскроя. Сохраняется в `settings.xml` как int.
+- `FFD = 0` — First Fit Decreasing (жадный, историческое поведение).
+- `PatternEnumeration = 1` — перебор паттернов с откатом на FFD при взрыве (>5000 паттернов).
+- `PatternEnumerationStrict = 2` — перебор паттернов без отката.
+
+### CutAlgorithmExtensions
+Короткие отображаемые имена алгоритмов (UI): `FFD` → "FFD", `PatternEnumeration` → "EnumQuick", `PatternEnumerationStrict` → "EnumStrict". Метод `DisplayName(this CutAlgorithm)` — единый источник имён для окна пресетов и таблицы.
 
 ### CutBar
 Модель результата распила одного хлыста (базовая).

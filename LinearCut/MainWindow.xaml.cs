@@ -1,5 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -62,6 +64,9 @@ namespace LinearCut
         {
             // Сохраняем данные о высотах профилей при закрытии программы
             SaveProfileHeights();
+
+            // Сохраняем порядок/состояние наборов правил
+            dataSettingsControl.PersistRuleSetState();
             
             var settings = new Services.CutSettingsProvider.WindowSettings
             {
@@ -77,6 +82,7 @@ namespace LinearCut
 
         private void OnDataLoaded(object sender, System.EventArgs e)
         {
+            _warnedNoRulesSelected = false;
             InvalidatePipeline();
             UpdateArticleSettings();
         }
@@ -153,6 +159,7 @@ namespace LinearCut
         // Изменение набора правил → сразу перефильтровываем (без оверлея и кнопки «Пересчёт»)
         private void OnRulesChanged(object sender, System.EventArgs e)
         {
+            _warnedNoRulesSelected = false;
             InvalidatePipeline();
             if (string.IsNullOrEmpty(dataSettingsControl.DbPath) || dataSettingsControl.ColumnConfigTable == null)
                 return;
@@ -204,10 +211,15 @@ namespace LinearCut
         }
 
         private bool _isRevertingTab = false;
+        private bool _warnedNoRulesSelected;
 
         private bool _articleSettingsInitialized;
         private bool _groupingInitialized;
         private bool _optimizationRun;
+
+        // ponytail: общий оверлей + токен для длительной оптимизации.
+        private Window _optimizationOverlay;
+        private CancellationTokenSource _optimizationCts;
 
         private void EnsurePipelineUpTo(string targetTab)
         {
@@ -248,10 +260,36 @@ namespace LinearCut
             dataSettingsControl.ResetRuleSetMultiSelect();
         }
 
+        /// <summary>
+        /// Предупреждение: правила загружены, но ни один набор не включён — раскрой пойдёт по всем деталям.
+        /// Показывается один раз до тех пор, пока состояние правил не изменится.
+        /// Возвращает false, если пользователь нажал «Отмена» (переход и раскрой отменяются).
+        /// </summary>
+        private bool WarnIfNoRuleSetSelected()
+        {
+            if (_warnedNoRulesSelected) return true;
+            var ruleSets = dataSettingsControl.GetAllRuleSets();
+            if (!ShouldWarnNoRulesSelected(ruleSets)) return true;
+
+            if (MessageBox.Show(
+                "Правила загружены, но не выбран ни один набор правил.\r\nБудет произведён раскрой всех деталей.\r\nОтмена — вернуться и выбрать набор.",
+                "Правила не выбраны", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+                return false;
+
+            _warnedNoRulesSelected = true;
+            return true;
+        }
+
+        internal static bool ShouldWarnNoRulesSelected(System.Collections.Generic.IReadOnlyCollection<RuleSet> ruleSets)
+            => ruleSets.Count > 0 && !ruleSets.Any(rs => rs.IsEnabled);
+
         private async void TabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (e.Source is TabControl tabControl && tabControl.Name == "tabControl")
             {
+                // Сохраняем порядок/состояние наборов правил при любом переключении вкладок
+                dataSettingsControl.PersistRuleSetState();
+
                 if (_isRevertingTab) return;
 
                 // Сохраняем высоты профилей при любом переключении вкладок
@@ -291,6 +329,12 @@ namespace LinearCut
                     // ponytail: async import — revert tab, await import, then re-advance
                     if (!dataSettingsControl.IsImported)
                     {
+                        if (!WarnIfNoRuleSetSelected())
+                        {
+                            _isRevertingTab = true;
+                            Dispatcher.BeginInvoke(new System.Action(() => { tabControl.SelectedItem = removedTab2; _isRevertingTab = false; }));
+                            return;
+                        }
                         string targetTabHeader = (tabControl.SelectedItem as TabItem)?.Header?.ToString();
                         _isRevertingTab = true;
                         tabControl.SelectedItem = removedTab2;
@@ -342,6 +386,16 @@ namespace LinearCut
                     {
                         EnsurePipelineUpTo("Раскрой");
                         WarnAboutMultipleRuleSets();
+                        if (!WarnIfNoRuleSetSelected())
+                        {
+                            var previousTab = e.RemovedItems.Count > 0 ? e.RemovedItems[0] as TabItem : null;
+                            if (previousTab != null)
+                            {
+                                _isRevertingTab = true;
+                                Dispatcher.BeginInvoke(new System.Action(() => { tabControl.SelectedItem = previousTab; _isRevertingTab = false; }));
+                            }
+                            return;
+                        }
                         RunOptimization();
                         _optimizationRun = true;
                     }
@@ -398,7 +452,7 @@ namespace LinearCut
             }
         }
 
-        private void RunOptimization()
+        private async void RunOptimization()
         {
             if (dataSettingsControl.MainDataTable == null || groupingControl.GroupingTabControl.Items.Count == 0)
                 return;
@@ -429,6 +483,7 @@ namespace LinearCut
             var allGroupsForVerification = new System.Collections.Generic.List<Services.CuttingService.GroupData>();
 
             var uniqueArticles = DataStoreService.Instance.GetUniqueArticles();
+            var cutWidthByArticle = new System.Collections.Generic.Dictionary<string, double>();
 
             foreach (var groupKey in uniqueArticles)
             {
@@ -444,6 +499,8 @@ namespace LinearCut
 
                 var articleSettings = groupingControl.GetOrCreateArticleSettings(groupKey);
                 var preset = groupingControl.GetEffectivePreset(groupKey);
+                if (preset != null)
+                    cutWidthByArticle[groupKey] = preset.CutWidth;
 
                 var groupList = new System.Collections.Generic.List<Services.CuttingService.GroupData>
                 {
@@ -496,12 +553,9 @@ namespace LinearCut
                 string articleDescription = descriptionParts.Count > 0 ? string.Join(" | ", descriptionParts) : null;
 
                 // Здесь берется коллекция ManualCuts из настроек конкретной группы/артикула
-                var groupResults = optimizer.OptimizeAllGroups(
-                    groupList,
-                    enabledStocks,
-                    articleSettings.ManualCuts,
-                    preset
-                );
+                var groupResults = await RunOptimizeWithUiAsync(
+                    optimizer, groupList, enabledStocks, articleSettings.ManualCuts, preset,
+                    isStrictAlgorithm: preset?.Algorithm == CutAlgorithm.PatternEnumerationStrict);
 
                 // Назначаем описание артикула каждому результату
                 foreach (var res in groupResults)
@@ -509,6 +563,9 @@ namespace LinearCut
 
                 results.AddRange(groupResults);
             }
+
+            HideOptimizationOverlay();
+            _optimizationCts?.Dispose(); _optimizationCts = null;
 
             if (!optimizer.VerifyOptimization(allGroupsForVerification, results))
             {
@@ -548,9 +605,20 @@ namespace LinearCut
                                 "Ошибка проверки", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
 
+            // ponytail: проверка разбиения против канонического источника. VerifyOptimization сравнивает
+            // группы с результатами (самоссылочно) — при «удвоении» группы из-за неточного RowFilter суммы
+            // сходятся. Здесь сверяем Σ групп с независимым источником.
+            var partitionSource = DataStoreService.Instance.ProcessedDataTable;
+            if (partitionSource != null && !optimizer.VerifyGroupsAgainstSource(allGroupsForVerification, partitionSource, vals.First(), qtyCol))
+            {
+                MessageBox.Show("Внимание: разбиение на группы дублирует или теряет детали относительно исходных данных.\r\n" +
+                                "Проверьте артикулы (напр. лишние пробелы в конце) и повторите импорт.",
+                                "Ошибка разбиения на группы", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+
             // Проверка целостности перемещения хлыстов ручного раскроя
             var defaultCutWidth = dataSettingsControl.DefaultPreset?.CutWidth ?? 4;
-            var integrityErrors = optimizer.VerifyManualBarsIntegrity(results, allGroupsForVerification, defaultCutWidth);
+            var integrityErrors = optimizer.VerifyManualBarsIntegrity(results, allGroupsForVerification, defaultCutWidth, cutWidthByArticle);
             if (integrityErrors.Count > 0)
             {
                 MessageBox.Show($"Ошибка целостности ручного раскроя:\r\n\r\n{string.Join("\r\n", integrityErrors)}", 
@@ -571,6 +639,14 @@ namespace LinearCut
                 string valColumnName = vals.FirstOrDefault();
                 string objectName = dataSettingsControl.ObjectName;
                 dataSettingsControl.AddRecentObject();
+                var roleColumns = dataSettingsControl.GetRoleColumns();
+                var enabledRuleSets = dataSettingsControl.GetEnabledRuleSets();
+                string ruleSetName = enabledRuleSets.Count > 0
+                    ? string.Join(" + ", enabledRuleSets.Select(rs => rs.Name).Where(n => !string.IsNullOrWhiteSpace(n)))
+                    : null;
+                string ruleSetFormula = enabledRuleSets.Count > 0
+                    ? string.Join("\n", enabledRuleSets.Select(rs => rs.FullName).Where(n => !string.IsNullOrWhiteSpace(n)))
+                    : null;
                 string leftAngleCol = dataSettingsControl.GetCheckedCols("IsLeftAngle").FirstOrDefault();
                 string rightAngleCol = dataSettingsControl.GetCheckedCols("IsRightAngle").FirstOrDefault();
                 string colorCol = dataSettingsControl.GetCheckedCols("IsColor").FirstOrDefault();
@@ -601,7 +677,230 @@ namespace LinearCut
                     if (articleSettings.ManualCuts != null && articleSettings.ManualCuts.Any())
                         manualCutsByArticle[article] = articleSettings.ManualCuts;
                 }
-                exportControlObj.LoadData(results, groupedTable, keyColumnNames, nameColumnName, valColumnName, qtyCol, objectName, leftAngleCol, rightAngleCol, colorCol, groupedData, dataSettingsControl.DefaultPreset?.CutWidth ?? 4, manualCutsByArticle);
+                exportControlObj.LoadData(results, groupedTable, keyColumnNames, nameColumnName, valColumnName, qtyCol, objectName, leftAngleCol, rightAngleCol, colorCol, groupedData, dataSettingsControl.DefaultPreset?.CutWidth ?? 4, manualCutsByArticle, ruleSetName, roleColumns, ruleSetFormula);
+            }
+        }
+
+        // ponytail: один метод — вся UI-логика долгой оптимизации (оверлей >1с, диалог >5с, отмена).
+        // Если пользователь нажал "быстрее" — перепускаем на FFD (молча подменяя алгоритм).
+        // Если за время показа диалога расчёт уже завершился — OK просто закрывает диалог.
+        private async Task<List<CuttingService.OptimizationResult>> RunOptimizeWithUiAsync(
+            CuttingService optimizer,
+            List<CuttingService.GroupData> groupList,
+            List<StockLengthModel> enabledStocks,
+            ObservableCollection<ManualCutRow> manualCuts,
+            PresetModel preset,
+            bool isStrictAlgorithm)
+        {
+            _optimizationCts?.Cancel();
+            _optimizationCts = new CancellationTokenSource();
+            var ct = _optimizationCts.Token;
+
+            preset ??= new PresetModel { TrimStart = 10, TrimEnd = 10, CutWidth = 4 };
+            PresetModel presetToRun = preset;
+
+            // Прогресс приходит из фонового потока → маршалим в UI через SynchronizationContext.
+            var syncCtx = SynchronizationContext.Current;
+            var progress = new Progress<OptimizationProgress>(p =>
+            {
+                if (_optimizationOverlay != null)
+                {
+                    var tb = _optimizationOverlay.FindName("txtOverlayStage") as TextBlock;
+                    if (tb != null)
+                    {
+                        string stage = p.Stage ?? "раскрой";
+                        if (p.PatternsGenerated > 0 && p.BarsEstimated == 0)
+                        {
+                            tb.Text = $"{stage}: {p.PatternsGenerated:N0}";
+                        }
+                        else if (p.BarsEstimated > 0)
+                        {
+                            string text = $"{stage}: построено хлыстов {p.BarsProduced} / ~{p.BarsEstimated}";
+                            if (p.EtaMs > 0)
+                                text += $" ({FormatEta(p.EtaMs)} осталось)";
+                            tb.Text = text;
+                        }
+                        else
+                        {
+                            tb.Text = $"{stage}…";
+                        }
+                    }
+                }
+            });
+
+            // ponytail: tcsWarning fires true если пользователь нажал "Да, быстрее".
+            // Если оптимизация закончилась раньше диалога → результат не нужен.
+            var tcsWarning = new TaskCompletionSource<bool>();
+
+            // Задача фоновой оптимизации.
+            var optimizeTask = Task.Run(async () =>
+            {
+                try
+                {
+                    return await optimizer.OptimizeAllGroupsAsync(groupList, enabledStocks, manualCuts, presetToRun, progress, ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    return new List<CuttingService.OptimizationResult>();
+                }
+            }, ct);
+
+            // ponytail: индикатор появляется с задержкой 1с — короткие расчёты его не дёргают.
+            _ = Task.Delay(1000, CancellationToken.None).ContinueWith(_ =>
+            {
+                syncCtx.Post(_ =>
+                {
+                    if (!optimizeTask.IsCompleted) ShowOptimizationOverlay();
+                }, null);
+            }, TaskScheduler.Default);
+
+            // ponytail: на 5с спрашиваем про FFD. Не модально к задаче — расчёт идёт.
+            _ = Task.Delay(5000, CancellationToken.None).ContinueWith(_ =>
+            {
+                syncCtx.Post(_ =>
+                {
+                    if (!optimizeTask.IsCompleted)
+                        PromptUseFasterAlgorithm(tcsWarning);
+                    else
+                        tcsWarning.TrySetResult(false);
+                }, null);
+            }, TaskScheduler.Default);
+
+            // Гонка: оптимизация vs. пользовательский ответ в диалоге.
+            // Если оптимизация уже закончилась — OK в диалоге просто закрывает окно (ничего не меняем).
+            var completed = await Task.WhenAny(optimizeTask, tcsWarning.Task);
+            bool userWantsFaster = completed == tcsWarning.Task && tcsWarning.Task.Result == true;
+
+            // Сценарий: пользователь раньше нажал "Да, быстрее" (применимо к любому не-FFD).
+            if (userWantsFaster && !optimizeTask.IsCompleted)
+            {
+                _optimizationCts.Cancel();
+                try { await optimizeTask; } catch { }
+                presetToRun = preset.Clone();
+                presetToRun.Algorithm = CutAlgorithm.FFD;
+                _optimizationCts = new CancellationTokenSource();
+                ct = _optimizationCts.Token;
+                CloseWarningDialog();
+                HideOptimizationOverlay();
+                var fastResult = await Task.Run(async () =>
+                    await optimizer.OptimizeAllGroupsAsync(groupList, enabledStocks, manualCuts, presetToRun, null, ct), ct);
+                HideOptimizationOverlay();
+                return fastResult;
+            }
+
+            // Нормальный путь: дожидаемся результата.
+            var result = await optimizeTask;
+            CloseWarningDialog();
+            HideOptimizationOverlay();
+            return result;
+        }
+
+        private void PromptUseFasterAlgorithm(TaskCompletionSource<bool> tcs)
+        {
+            // ponytail: показать немодальный диалог; OK → переключиться на FFD и перезапуститься.
+            var dlg = new Window
+            {
+                Title = "Долгое время расчёта",
+                Width = 380,
+                Height = 170,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                ResizeMode = ResizeMode.NoResize,
+                Name = "SlowAlgorithmWarningDialog"
+            };
+            var panel = new StackPanel { Margin = new Thickness(15) };
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Расчёт идёт дольше 5 секунд. Применить более быстрый алгоритм (FFD)?",
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 15)
+            });
+            var btnOk = new Button { Content = "Да, быстрее (FFD)", Width = 150, Margin = new Thickness(0, 0, 5, 0) };
+            var btnCancel = new Button { Content = "Продолжить", Width = 100 };
+            var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            btnPanel.Children.Add(btnOk);
+            btnPanel.Children.Add(btnCancel);
+            panel.Children.Add(btnPanel);
+            dlg.Content = panel;
+
+            btnOk.Click += (s, ev) =>
+            {
+                tcs.TrySetResult(true);
+                dlg.Close();
+            };
+            btnCancel.Click += (s, ev) =>
+            {
+                tcs.TrySetResult(false);
+                dlg.Close();
+            };
+            dlg.Closed += (s, ev) => tcs.TrySetResult(false);
+            dlg.Show();
+        }
+
+        private void CloseWarningDialog()
+        {
+            foreach (Window w in Application.Current.Windows)
+                if (w.Name == "SlowAlgorithmWarningDialog") w.Close();
+        }
+
+        private static string FormatEta(long ms)
+        {
+            var t = TimeSpan.FromMilliseconds(ms);
+            return t.TotalHours >= 1
+                ? $"{(int)t.TotalHours}ч {t.Minutes}м"
+                : t.TotalMinutes >= 1
+                    ? $"{t.Minutes}м {t.Seconds}с"
+                    : $"{Math.Max(1, t.Seconds)}с";
+        }
+
+        private void ShowOptimizationOverlay()
+        {
+            if (_optimizationOverlay != null) return;
+            var b = new Border
+            {
+                Background = new System.Windows.Media.SolidColorBrush(
+                    (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString("#EE333333")),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(24, 14, 24, 14),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal };
+            var tb = new TextBlock
+            {
+                Name = "txtOverlayStage",
+                Text = "раскрой…",
+                Foreground = System.Windows.Media.Brushes.White,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            sp.Children.Add(tb);
+            b.Child = sp;
+
+            var overlay = new Window
+            {
+                WindowStyle = WindowStyle.None,
+                AllowsTransparency = true,
+                Background = System.Windows.Media.Brushes.Transparent,
+                ShowInTaskbar = false,
+                Topmost = false,
+                SizeToContent = SizeToContent.WidthAndHeight,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner,
+                Owner = this,
+                Content = b,
+                IsHitTestVisible = false
+            };
+            _optimizationOverlay = overlay;
+            overlay.Show();
+        }
+
+        private void HideOptimizationOverlay()
+        {
+            if (_optimizationOverlay != null)
+            {
+                _optimizationOverlay.Close();
+                _optimizationOverlay = null;
             }
         }
     }

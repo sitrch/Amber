@@ -15,9 +15,11 @@
         <!-- Верхняя панель с кнопками -->
         <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,10">
             <Button x:Name="btnExportRaskroj" Content="Раскрой" Padding="10,5" Margin="0,0,10,0" Click="BtnExportRaskroj_Click"/>
+            <Button x:Name="btnPreviewPdf" Content="Предпросмотр PDF" Padding="10,5" Margin="0,0,10,0" Click="BtnPreviewPdf_Click"/>
             <TextBlock Text="Коэфф. высоты:" VerticalAlignment="Center" Margin="0,0,5,0"/>
             <TextBox x:Name="txtVisualHeightCoef" Width="50" VerticalAlignment="Center" Margin="0,0,15,0" TextChanged="txtVisualHeightCoef_TextChanged"/>
             <Button x:Name="btnExportMaterials" Content="Материалы" Padding="10,5" Margin="0,0,10,0" Click="BtnExportMaterials_Click"/>
+            <Button x:Name="btnExportDetails" Content="Список деталей" Padding="10,5" Margin="0,0,10,0" Click="BtnExportDetails_Click"/>
         </StackPanel>
 
         <!-- Таблица для выбора артикулов на выгрузку -->

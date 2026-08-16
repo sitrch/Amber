@@ -1,8 +1,8 @@
 # RuleSetEditWindow
 
-Окно редактирования набора правил. Открывается из MainWindow при добавлении/изменении набора.
+Окно редактирования набора правил. Открывается из MainWindow по кнопкам создания/изменения набора.
 
-- Файл: `StageFiller/RuleSetEditWindow.xaml(.cs)`
+- Файл: `Shared/UI/RuleSetEditWindow.xaml(.cs)`
 
 ## Конструктор
 
@@ -11,30 +11,44 @@
  IList<string> placements, IList<string> sets)
 ```
 
-Значения для dropdown берутся из `MainViewModel.GetDropdownSources()`.
+Значения dropdowns берутся из `MainViewModel.GetDropdownSources()`.
 
-## Колонки DataGrid
+## Таблица правил
 
-| Колонка | Элемент | Примечание |
+| Колонка | Элемент | dropdown-источник |
 |---------|---------|------------|
 | Плоскость | ComboBox | `PlaneValues` |
 | Этаж от | ComboBox | `FloorValues` |
 | Этаж до | ComboBox | `FloorValues` |
-| Стойка от | ComboBox | `RackValues` |
-| Стойка до | ComboBox | `RackValues` |
-| Размещения | Кнопка → Popup | Чекбоксы из `PlacementValues` |
-| Наборы | Кнопка → Popup | Чекбоксы из `SetValues` |
+| Стеллаж от | ComboBox | `RackValues` |
+| Стеллаж до | ComboBox | `RackValues` |
+| Размещение | кнопка → Popup | `PlacementValues` |
+| Наборы | ComboBox пресетов | `presets.json` (см. `SetConfig`, `PresetsWindow`) |
+
+Попап правит только глобальный фильтр колонки `placement` (`Placements`).
+Пер-сетовые типы «Стойка»/«Ригель» задаются в пресете (`SetPlacementTypes`)
+и пересекаются с глобальным фильтром в `RuleFilter` (см. `RuleFilter.md`).
+
+Колонка **Наборы** — выпадающий список пресетов из `presets.json` (пункт
+«— Без пресета —» сбрасывает наборы). Выбор пресета применяет к правилу его
+`Sets` + `PlacementType` + пер-сетовый маппинг `SetPlacementTypes`
+(`SetConfig.ApplyTo`). Текущее правило, совпадающее с
+пресетом (`SetConfig.Matches`), подсвечивается в дропдауне. Пресеты настраиваются
+кнопкой **Пресеты** → `PresetsWindow` (Добавить / Дублировать / Удалить + ПКМ).
 
 ## Методы
 
 | Метод | Описание |
 |-------|----------|
-| `OnAddRuleClick` | Добавляет пустое `Rule` |
-| `OnDeleteRuleClick` | Удаляет выбранное правило |
-| `OnPlacementButtonClick` | Открывает Popup размещений |
-| `OnPlacementOkClick` | Применяет выбранные размещения (`/`-joined) |
-| `OnSetsButtonClick` | Открывает Popup наборов |
-| `OnSetsOkClick` | Применяет выбранные наборы (`/`-joined) |
-| `OnSaveClick` | `DialogResult = true`, закрытие |
-| `OnClosing` | Проверка изменений (снапшот через `Snapshot()`) → диалог «Сохранить?» (Да/Нет/Отмена) |
-| `GetResult()` | Возвращает новый `RuleSet` с отредактированными правилами |
+| `OnAddRuleClick` | Добавить пустое `Rule` |
+| `OnDeleteRuleClick` | Удалить выбранное правило |
+| `OnPlacementButtonClick` | Открыть Popup размещения (восстанавливает `Placements`) |
+| `OnPlacementOkClick` | Сохранить выбранные размещения (`Placements`) |
+| `ApplyPreset` | Применить пресет к правилу (`ApplyTo`); при `InvalidOperationException` (резервный символ в имени набора) — `MessageBox` вместо падения |
+| `OnSetsComboDataContextChanged` | Синхронизирует дропдаун «Наборы» с текущим состоянием правила |
+| `OnSetsComboSelectionChanged` | Применяет выбранный пресет к правилу (`ApplyTo`); «Без пресета» сбрасывает `Sets` |
+| `OnPresetsClick` | Открыть `PresetsWindow` (менеджер пресетов); применить пресет к текущей строке |
+| `OnSaveClick` | `DialogResult = true`, закрытие. При ошибке диапазонов (Этаж/Стойка «до» < «от») — `MessageBox`-предупреждение, сохранение блокируется |
+| `HasRangeErrors` | Собирает ошибки `Rule.ValidateRanges()` по всем правилам; `out message` — текст для предупреждения |
+| `OnClosing` | Проверка «несохранённые изменения» через `Snapshot()`; при ошибке диапазонов закрытие отменяется с предупреждением |
+| `GetResult()` | Возвращает `RuleSet` с правилами. Группа, порядок и `IsEnabled` сохраняются из исходного. |

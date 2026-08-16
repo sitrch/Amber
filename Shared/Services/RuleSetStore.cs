@@ -43,7 +43,8 @@ public static class RuleSetStore
     };
     private static readonly HashSet<string> RuleProps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Plane", "FloorStart", "FloorEnd", "RackStart", "RackEnd", "Placements", "Sets"
+        "Plane", "FloorStart", "FloorEnd", "RackStart", "RackEnd", "Placements", "PlacementType", "Sets",
+        "SetPlacementTypes"
     };
 
     public static List<string> Validate(string path)

@@ -15,7 +15,7 @@ namespace LinearCut.Services
         /// <summary>
         /// Максимальное количество последних введённых значений поля "Объект", сохраняемых в истории.
         /// </summary>
-        public const int MaxRecentObjects = 5;
+        public const int MaxRecentObjects = 10;
 
         /// <summary>
         /// Путь к файлу настроек (settings.xml в директории приложения).
@@ -36,7 +36,10 @@ namespace LinearCut.Services
                     Name = p.Attribute("Name")?.Value,
                     TrimStart = double.Parse(p.Element("TrimStart")?.Value ?? "0"),
                     TrimEnd = double.Parse(p.Element("TrimEnd")?.Value ?? "0"),
-                    CutWidth = double.Parse(p.Element("CutWidth")?.Value ?? "0")
+                    CutWidth = double.Parse(p.Element("CutWidth")?.Value ?? "0"),
+                    // ponytail: обратная совместимость — старые xml без Algorithm читаются как FFD.
+                    Algorithm = Enum.TryParse(typeof(CutAlgorithm), p.Element("Algorithm")?.Value, out var a)
+                        ? (CutAlgorithm)a : CutAlgorithm.FFD
                 }).ToList() ?? new List<PresetModel>();
         }
 
@@ -55,7 +58,8 @@ namespace LinearCut.Services
                     new XAttribute("Name", p.Name),
                     new XElement("TrimStart", p.TrimStart),
                     new XElement("TrimEnd", p.TrimEnd),
-                    new XElement("CutWidth", p.CutWidth)
+                    new XElement("CutWidth", p.CutWidth),
+                    new XElement("Algorithm", (int)p.Algorithm)
                 ))
             ));
             doc.Save(XmlPath);
@@ -245,6 +249,40 @@ namespace LinearCut.Services
                 new XAttribute("Height", settings.Height),
                 new XAttribute("WindowState", settings.WindowState)
             ));
+            doc.Save(XmlPath);
+        }
+
+        /// <summary>
+        /// Загружает сохранённый размер окна редактирования пресета.
+        /// </summary>
+        /// <returns>Кортеж (ширина, высота) или (350, 330), если размер не сохранялся.</returns>
+        public static (double Width, double Height) LoadPresetDialogSize()
+        {
+            var size = (Width: 350.0, Height: 330.0);
+            if (!File.Exists(XmlPath)) return size;
+
+            var el = XDocument.Load(XmlPath).Root.Element("PresetDialog");
+            if (el != null)
+            {
+                if (double.TryParse(el.Attribute("Width")?.Value, out double width)) size.Width = width;
+                if (double.TryParse(el.Attribute("Height")?.Value, out double height)) size.Height = height;
+            }
+            return size;
+        }
+
+        /// <summary>
+        /// Сохраняет размер окна редактирования пресета.
+        /// </summary>
+        /// <param name="width">Ширина окна.</param>
+        /// <param name="height">Высота окна.</param>
+        public static void SavePresetDialogSize(double width, double height)
+        {
+            var doc = File.Exists(XmlPath) ? XDocument.Load(XmlPath) : new XDocument(new XElement("Settings"));
+            var el = doc.Root.Element("PresetDialog");
+            if (el != null) el.Remove();
+            doc.Root.Add(new XElement("PresetDialog",
+                new XAttribute("Width", width),
+                new XAttribute("Height", height)));
             doc.Save(XmlPath);
         }
 

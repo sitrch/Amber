@@ -3,7 +3,8 @@
   "instructions": [
     "Docs/prompt-to-tests-methodology.md",
     "Docs/ui-interaction-rules.md",
-    "Docs/delegation-rules.md"
+    "Docs/delegation-rules.md",
+    "Docs/communication-rules.md"
   ],
   "agent": {
     "build": {},

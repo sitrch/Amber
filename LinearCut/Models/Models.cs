@@ -5,6 +5,33 @@ using System.Linq;
 namespace LinearCut.Models
 {
     /// <summary>
+    /// Алгоритм раскроя для пресета.
+    /// </summary>
+    public enum CutAlgorithm
+    {
+        /// <summary>First Fit Decreasing — быстрый жадный (историческое поведение).</summary>
+        FFD = 0,
+        /// <summary>Перебор паттернов с откатом на FFD при взрыве числа паттернов.</summary>
+        PatternEnumeration = 1,
+        /// <summary>Перебор паттернов без отката — работает до конца независимо от времени.</summary>
+        PatternEnumerationStrict = 2
+    }
+
+    /// <summary>
+    /// Короткие отображаемые имена алгоритмов раскроя (используются в окне пресетов и таблице).
+    /// </summary>
+    public static class CutAlgorithmExtensions
+    {
+        public static string DisplayName(this CutAlgorithm algorithm) => algorithm switch
+        {
+            CutAlgorithm.FFD => "FFD",
+            CutAlgorithm.PatternEnumeration => "EnumQuick",
+            CutAlgorithm.PatternEnumerationStrict => "EnumStrict",
+            _ => algorithm.ToString()
+        };
+    }
+
+    /// <summary>
     /// Глобальные настройки раскроя.
     /// </summary>
     public class CutSettings
@@ -16,7 +43,7 @@ namespace LinearCut.Models
     }
 
     /// <summary>
-    /// Модель пресета (набора параметров обрезки и толщины реза).
+    /// Модель пресета (набора параметров обрезки, толщины реза и алгоритма).
     /// </summary>
     public class PresetModel
     {
@@ -24,6 +51,21 @@ namespace LinearCut.Models
         public double TrimStart { get; set; }
         public double TrimEnd { get; set; }
         public double CutWidth { get; set; }
+        /// <summary>Алгоритм раскроя. По умолчанию FFD (обратная совместимость со старыми xml).</summary>
+        public CutAlgorithm Algorithm { get; set; } = CutAlgorithm.FFD;
+
+        /// <summary>Короткое отображаемое имя алгоритма (для таблицы пресетов).</summary>
+        public string AlgorithmName => Algorithm.DisplayName();
+
+        /// <summary>Поверхностная копия (для подмены алгоритма без мутации оригинала).</summary>
+        public PresetModel Clone() => new PresetModel
+        {
+            Name = Name,
+            TrimStart = TrimStart,
+            TrimEnd = TrimEnd,
+            CutWidth = CutWidth,
+            Algorithm = Algorithm
+        };
     }
 
     /// <summary>

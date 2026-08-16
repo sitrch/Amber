@@ -63,6 +63,46 @@ public class ViewRecreationTests
         }
     }
 
+    [Fact]
+    public void EnsureDataView_TrimsTextColumns_LeadingAndTrailingSpaces()
+    {
+        // Регрессия: внешняя .sqlite не проходит через Trim импортёра — view тримит текстовые
+        // колонки (ведущие и хвостовые пробелы). Иначе «F50.0703» и «  F50.0703 » дали бы две
+        // строки в GROUP BY article, а фильтр по группе «Комплектующие» терял бы «Комплектующие ».
+        var db = Path.Combine(Path.GetTempPath(), $"amber_ext_{Guid.NewGuid():N}.sqlite");
+        try
+        {
+            using (var conn = new SqliteConnection($"Data Source={db}"))
+            {
+                conn.Open();
+                Exec(conn, """
+                    CREATE TABLE "Спецификации" (
+                        "Плоскость" TEXT, "Этаж" INTEGER, "Стойка" INTEGER,
+                        "Размещение" TEXT, "Набор" TEXT, "Артикул" TEXT, "Наименование" TEXT,
+                        "Всего" REAL, "Код заказа" TEXT, "Отгрузка" TEXT, "Группа" TEXT
+                    );
+                    """);
+                Exec(conn, """
+                    INSERT INTO "Спецификации" VALUES
+                    ('П-1',1,1,'Р-1','Н-1','F50.0703 ','Товар 1',10.0,'Z-1','О-1','Комплектующие'),
+                    ('П-1',1,1,'Р-1','Н-1','  F50.0703','Товар 1',20.0,'Z-1','О-1','Комплектующие ');
+                    """);
+            }
+
+            XlsxToSqliteImporter.EnsureDataView(db, StageColumns.Definitions, "Спецификации");
+
+            var dt = RuleFilter.Execute(db, new(),
+                groupColumn: "Группа", groupFilters: new List<string> { "Комплектующие" });
+            Assert.Single(dt.Rows); // один артикул, а не два (пробелы оттримлены)
+            Assert.Equal("F50.0703", dt.Rows[0]["Артикул"]);
+            Assert.Equal(30.0, (double)dt.Rows[0]["Всего"]); // 10 + 20 = SUM(total)
+        }
+        finally
+        {
+            XlsxToSqliteImporter.CleanupDb(db);
+        }
+    }
+
     private static void Exec(SqliteConnection conn, string sql)
     {
         using var cmd = conn.CreateCommand();

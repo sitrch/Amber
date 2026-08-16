@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -9,9 +9,11 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Controls.Primitives;
 using Amber.Shared.Models;
 using Amber.Shared.Services;
 using Amber.Shared.UI;
+using LinearCut.Config;
 using LinearCut.Models;
 using Microsoft.Win32;
 
@@ -41,28 +43,43 @@ namespace LinearCut.Controls
             }
         }
 
-        private readonly HashSet<string> _selectedGroups = new();
-        private readonly Dictionary<string, Border> _groupHeaderBorders = new();
-        private static readonly Brush SelectedGroupBrush = new SolidColorBrush(Color.FromRgb(0xCA, 0xE5, 0xFF));
-
-        private readonly List<string> _groupOrder = new();
         public HashSet<string> CollapsedGroups { get; } = new();
+
+        // ponytail: порядок групп/мутации и механика грида — в общих классах (Shared).
+        private readonly RuleSetGrouping _grouping;
+        private readonly RuleSetsGridBehavior _behavior;
 
         public RuleSetControl()
         {
             InitializeComponent();
             dgRuleSets.ItemsSource = RuleSets;
 
+            _grouping = new RuleSetGrouping(() => RuleSets);
             LoadCollapsedGroups();
             LoadGroupOrder();
 
             var view = CollectionViewSource.GetDefaultView(RuleSets);
-            view.GroupDescriptions.Add(new PropertyGroupDescription("Group"));
-            ((ListCollectionView)view).CustomSort = new RuleSetComparer(this);
+            view.GroupDescriptions.Add(new PropertyGroupDescription("Group0"));
+            view.GroupDescriptions.Add(new PropertyGroupDescription("Group1"));
+            view.GroupDescriptions.Add(new PropertyGroupDescription("Group2"));
+            ((ListCollectionView)view).CustomSort = _grouping.CreateComparer();
 
-            dgRuleSets.SelectionChanged += OnRuleSetsSelectionChanged;
             _selection = new RuleSetSelection(RuleSets);
+
+            _behavior = new RuleSetsGridBehavior(dgRuleSets)
+            {
+                AllGroups = () => RuleSets.Select(rs => rs.Group ?? "").Distinct().ToList(),
+                AssignGroup = AssignGroup,
+                ReparentGroup = (src, tgt) => ReparentGroup(src, tgt),
+            };
+
+            Loaded += OnLoaded;
+            Unloaded += OnUnloaded;
         }
+
+        // ponytail: поведение грида подключается к окну при первой загрузке и отключается при выгрузке.
+        private void OnLoaded(object sender, RoutedEventArgs e) => _behavior.Attach(Window.GetWindow(this));
+        private void OnUnloaded(object sender, RoutedEventArgs e) => _behavior.Detach();
 
         public List<RuleSet> GetEnabledRuleSets() => RuleSets.Where(rs => rs.IsEnabled).ToList();
         public List<RuleSet> GetAllRuleSets() => RuleSets.ToList();
@@ -96,22 +113,11 @@ namespace LinearCut.Controls
             MultiSelectButton.FontWeight = on ? FontWeights.Bold : FontWeights.Normal;
         }
 
-        // --- Group ordering ---
-
-        private class RuleSetComparer(RuleSetControl ctrl) : System.Collections.IComparer
-        {
-            public int Compare(object x, object y)
-            {
-                if (x is not RuleSet a || y is not RuleSet b) return 0;
-                var cmp = ctrl.GroupOrderIndex(a.Group ?? "")
-                           .CompareTo(ctrl.GroupOrderIndex(b.Group ?? ""));
-                return cmp != 0 ? cmp : a.OrderInGroup.CompareTo(b.OrderInGroup);
-            }
-        }
+        // --- Group ordering (делегировано в RuleSetGrouping) ---
 
         private void LoadCollapsedGroups()
         {
-            var saved = LayoutStore.GetString("LinearCutCollapsedGroups", "");
+            var saved = LayoutStore.GetString("CollapsedGroups", "");
             if (!string.IsNullOrEmpty(saved))
                 foreach (var g in saved.Split('\n', StringSplitOptions.RemoveEmptyEntries))
                     CollapsedGroups.Add(g);
@@ -119,130 +125,76 @@ namespace LinearCut.Controls
 
         public void SaveCollapsedGroups()
         {
-            LayoutStore.SetString("LinearCutCollapsedGroups", string.Join("\n", CollapsedGroups));
+            LayoutStore.SetString("CollapsedGroups", string.Join("\n", CollapsedGroups));
             LayoutStore.Save();
         }
 
         private void LoadGroupOrder()
         {
-            var saved = LayoutStore.GetString("LinearCutGroupOrder", "");
+            var saved = LayoutStore.GetString("GroupOrder", "");
             if (!string.IsNullOrEmpty(saved))
-                _groupOrder.AddRange(saved.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+                foreach (var g in saved.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                    _grouping.GroupOrder.Add(g);
         }
 
         private void SaveGroupOrder()
         {
-            LayoutStore.SetString("LinearCutGroupOrder", string.Join("\n", _groupOrder));
+            LayoutStore.SetString("GroupOrder", string.Join("\n", _grouping.GroupOrder));
             LayoutStore.Save();
         }
 
-        private void SyncGroupOrder()
-        {
-            var existing = RuleSets.Select(rs => rs.Group ?? "").Distinct().ToHashSet();
-            _groupOrder.RemoveAll(g => !existing.Contains(g));
-            foreach (var g in existing.Where(g => !_groupOrder.Contains(g)).OrderBy(g => g))
-                _groupOrder.Add(g);
-        }
+        private void SyncGroupOrder() => _grouping.SyncGroupOrder();
 
-        internal int GroupOrderIndex(string g)
-        {
-            var idx = _groupOrder.IndexOf(g);
-            return idx >= 0 ? idx : _groupOrder.Count;
-        }
-
-        public List<string> GetGroups()
-        {
-            SyncGroupOrder();
-            return _groupOrder.Where(g => !string.IsNullOrEmpty(g)).ToList();
-        }
-
-        private int NextOrderInGroup(string group) =>
-            RuleSets.Where(r => r.Group == group)
-                    .Select(r => r.OrderInGroup)
-                    .DefaultIfEmpty(-1)
-                    .Max() + 1;
+        public List<string> GetGroups() => _grouping.GetGroups();
 
         private void RefreshView()
         {
-            SyncGroupOrder();
+            _grouping.SyncGroupOrder();
             CollectionViewSource.GetDefaultView(RuleSets).Refresh();
         }
 
         public void AddRuleSet(RuleSet rs)
         {
-            rs.OrderInGroup = NextOrderInGroup(rs.Group ?? "");
+            _grouping.AddRuleSet(rs);
             RuleSets.Add(rs);
             RefreshView();
         }
 
-        public void AssignGroup(List<RuleSet> items, string groupName)
+        public void AssignGroup(List<RuleSet> items, string path)
         {
-            var changed = items.Where(i => i.Group != groupName).ToList();
-            if (changed.Count == 0) return;
-            var baseOrder = NextOrderInGroup(groupName);
-            for (int i = 0; i < changed.Count; i++)
+            if (_grouping.AssignGroup(items, path))
             {
-                changed[i].Group = groupName;
-                changed[i].OrderInGroup = baseOrder + i;
+                RefreshView();
+                AutoSaveRules();
             }
-            RefreshView();
-            RulesChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        public void MoveGroups(List<string> groups, int direction)
+        // ponytail: nested group move. Siblings = groups with same parent, swap within siblings.
+        public void MoveGroups(List<string> groupPaths, int direction)
         {
-            SyncGroupOrder();
-            var ordered = direction < 0
-                ? groups.OrderBy(GroupOrderIndex).ToList()
-                : groups.OrderByDescending(GroupOrderIndex).ToList();
-            var changed = false;
-            foreach (var g in ordered)
-            {
-                var idx = _groupOrder.IndexOf(g);
-                var newIdx = idx + direction;
-                if (newIdx < 0 || newIdx >= _groupOrder.Count) continue;
-                if (groups.Contains(_groupOrder[newIdx])) continue;
-                (_groupOrder[idx], _groupOrder[newIdx]) = (_groupOrder[newIdx], _groupOrder[idx]);
-                changed = true;
-            }
-            if (changed)
+            if (_grouping.MoveGroups(groupPaths, direction))
             {
                 RefreshView();
                 SaveGroupOrder();
-                RulesChanged?.Invoke(this, EventArgs.Empty);
+                AutoSaveRules();
             }
         }
 
         public void MoveItems(List<RuleSet> selected, int direction)
         {
-            var changed = false;
-            foreach (var grp in selected.GroupBy(i => i.Group ?? ""))
-            {
-                var groupItems = RuleSets
-                    .Where(rs => (rs.Group ?? "") == grp.Key)
-                    .OrderBy(rs => rs.OrderInGroup)
-                    .ToList();
-
-                var ordered = direction < 0
-                    ? grp.OrderBy(i => i.OrderInGroup).ToList()
-                    : grp.OrderByDescending(i => i.OrderInGroup).ToList();
-
-                foreach (var item in ordered)
-                {
-                    var idx = groupItems.IndexOf(item);
-                    var newIdx = idx + direction;
-                    if (newIdx < 0 || newIdx >= groupItems.Count) continue;
-                    if (selected.Contains(groupItems[newIdx])) continue;
-                    (item.OrderInGroup, groupItems[newIdx].OrderInGroup) =
-                        (groupItems[newIdx].OrderInGroup, item.OrderInGroup);
-                    (groupItems[idx], groupItems[newIdx]) = (groupItems[newIdx], groupItems[idx]);
-                    changed = true;
-                }
-            }
-            if (changed)
+            if (_grouping.MoveItems(selected, direction))
             {
                 RefreshView();
-                RulesChanged?.Invoke(this, EventArgs.Empty);
+                AutoSaveRules();
+            }
+        }
+
+        public void ReparentGroup(string sourcePath, string targetParentPath)
+        {
+            if (_grouping.ReparentGroup(sourcePath, targetParentPath))
+            {
+                RefreshView();
+                AutoSaveRules();
             }
         }
 
@@ -279,22 +231,53 @@ namespace LinearCut.Controls
             LayoutStore.Save();
         }
 
+        // Сохранение разрешено только для открытого файла: без «Открыть» перезапись запрещена.
         private void OnSaveRulesClick(object sender, RoutedEventArgs e)
         {
-            string path = _rulesFilePath;
-            if (string.IsNullOrEmpty(path))
+            if (!SaveRulesIfOpen())
             {
-                var dir = LayoutStore.GetString("LinearCutRulesDir", "");
-                var dlg = new SaveFileDialog { Filter = "JSON|*.json", FileName = "rulesets.json", InitialDirectory = dir };
-                if (dlg.ShowDialog() != true) return;
-                path = dlg.FileName;
-                _rulesFilePath = path;
-                LayoutStore.SetString("LinearCutRulesDir", Path.GetDirectoryName(path));
-                LayoutStore.Save();
+                MessageBox.Show(
+                    "Сначала откройте файл правил (кнопка «Открыть»).\nБез открытого файла сохранение запрещено.",
+                    "Нет файла правил", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
             }
-            RuleSetStore.Save(path, RuleSets.ToList());
             MessageBox.Show("Правила сохранены.", "Сохранение", MessageBoxButton.OK, MessageBoxImage.Information);
             RulesChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        // Сохраняет правки только если файл правил открыт (иначе — no-op).
+        internal bool SaveRulesIfOpen()
+        {
+            if (string.IsNullOrEmpty(_rulesFilePath)) return false;
+            RuleSetStore.Save(_rulesFilePath, RuleSets.ToList());
+            return true;
+        }
+
+        private void AutoSaveRules() => SaveRulesIfOpen();
+
+        private void OnPresetsClick(object sender, RoutedEventArgs e)
+        {
+            if (string.IsNullOrEmpty(_dbPath))
+            {
+                MessageBox.Show(
+                    "Сначала откройте файл данных (.xlsx / .sqlite) — кнопка «Открыть файл».\n" +
+                    "Справочник наборов берётся из него.",
+                    "Нет файла данных", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            var src = GetDropdownSources();
+            var win = new PresetsWindow(src.sets, null, SetConfigStore.DefaultPath) { Owner = Window.GetWindow(this) };
+            win.ShowDialog();
+        }
+
+        // Сохраняет порядок наборов (OrderInGroup → файл правил, порядок/свёртка групп → LayoutStore).
+        // Вызывается при переключении вкладок и закрытии программы, чтобы порядок не терялся.
+        public void PersistOrderAndState()
+        {
+            SaveRulesIfOpen();
+            SyncGroupOrder();
+            SaveGroupOrder();
+            SaveCollapsedGroups();
         }
 
         // --- Dropdown sources ---
@@ -307,11 +290,11 @@ namespace LinearCut.Controls
         {
             if (string.IsNullOrEmpty(_dbPath))
                 return (new(), new(), new(), new(), new());
-            return (RuleFilter.Distinct(_dbPath, "plane"),
-                    RuleFilter.Distinct(_dbPath, "floor"),
-                    RuleFilter.Distinct(_dbPath, "rack"),
-                    RuleFilter.Distinct(_dbPath, "placement"),
-                    RuleFilter.Distinct(_dbPath, "set_name"));
+            return (RuleFilter.Distinct(_dbPath, "plane", LinearCutColumns.ViewName),
+                    RuleFilter.Distinct(_dbPath, "floor", LinearCutColumns.ViewName),
+                    RuleFilter.Distinct(_dbPath, "rack", LinearCutColumns.ViewName),
+                    RuleFilter.Distinct(_dbPath, "placement", LinearCutColumns.ViewName),
+                    RuleFilter.Distinct(_dbPath, "set_name", LinearCutColumns.ViewName));
         }
 
         // --- CRUD ---
@@ -320,7 +303,10 @@ namespace LinearCut.Controls
         {
             if (string.IsNullOrEmpty(_dbPath))
             {
-                MessageBox.Show("Сначала откройте файл данных.", "Нет данных", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(
+                    "Сначала откройте файл данных (.xlsx / .sqlite) — кнопка «Открыть файл».\n" +
+                    "Справочники плоскостей, этажей, стоек и наборов берутся из него.",
+                    "Нет файла данных", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             var src = GetDropdownSources();
@@ -332,6 +318,7 @@ namespace LinearCut.Controls
                 var result = win.GetResult();
                 AddRuleSet(result);
                 RulesChanged?.Invoke(this, EventArgs.Empty);
+                AutoSaveRules();
             }
         }
 
@@ -340,7 +327,10 @@ namespace LinearCut.Controls
             if (dgRuleSets.SelectedItem is not RuleSet selected) return;
             if (string.IsNullOrEmpty(_dbPath))
             {
-                MessageBox.Show("Сначала откройте файл данных.", "Нет данных", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(
+                    "Сначала откройте файл данных (.xlsx / .sqlite) — кнопка «Открыть файл».\n" +
+                    "Справочники плоскостей, этажей, стоек и наборов берутся из него.",
+                    "Нет файла данных", MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             var src = GetDropdownSources();
@@ -355,6 +345,7 @@ namespace LinearCut.Controls
                 RuleSets[idx] = result;
                 RefreshView();
                 RulesChanged?.Invoke(this, EventArgs.Empty);
+                AutoSaveRules();
             }
         }
 
@@ -372,6 +363,7 @@ namespace LinearCut.Controls
                 RuleSets.Remove(rs);
             RefreshView();
             RulesChanged?.Invoke(this, EventArgs.Empty);
+            AutoSaveRules();
         }
 
         private void DuplicateSelectedRuleSets()
@@ -382,9 +374,11 @@ namespace LinearCut.Controls
             {
                 var clone = rs.Clone();
                 clone.Name = rs.Name + " (копия)";
+                clone.IsEnabled = false;
                 AddRuleSet(clone);
             }
             RulesChanged?.Invoke(this, EventArgs.Empty);
+            AutoSaveRules();
         }
 
         // --- Button handlers ---
@@ -395,8 +389,8 @@ namespace LinearCut.Controls
 
         private void OnMoveUpClick(object sender, RoutedEventArgs e)
         {
-            if (_selectedGroups.Count > 0)
-                MoveGroups(_selectedGroups.ToList(), -1);
+            if (_behavior.SelectedGroupsCount > 0)
+                MoveGroups(_behavior.SelectedGroups.ToList(), -1);
             else
             {
                 var selected = dgRuleSets.SelectedItems.Cast<RuleSet>().ToList();
@@ -407,8 +401,8 @@ namespace LinearCut.Controls
 
         private void OnMoveDownClick(object sender, RoutedEventArgs e)
         {
-            if (_selectedGroups.Count > 0)
-                MoveGroups(_selectedGroups.ToList(), 1);
+            if (_behavior.SelectedGroupsCount > 0)
+                MoveGroups(_behavior.SelectedGroups.ToList(), 1);
             else
             {
                 var selected = dgRuleSets.SelectedItems.Cast<RuleSet>().ToList();
@@ -448,7 +442,7 @@ namespace LinearCut.Controls
         private void OnRuleSetsPreviewRightMouseDown(object sender, MouseButtonEventArgs e)
         {
             if (e.OriginalSource is not DependencyObject source) return;
-            var row = FindAncestor<DataGridRow>(source);
+            var row = RuleSetsGridBehavior.FindAncestor<DataGridRow>(source);
             if (row?.Item is not RuleSet rs) return;
             if (dgRuleSets.SelectedItems.Contains(rs)) return;
             if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
@@ -457,99 +451,45 @@ namespace LinearCut.Controls
             dgRuleSets.SelectedItem = rs;
         }
 
-        private static T FindAncestor<T>(DependencyObject d) where T : DependencyObject
-        {
-            while (d != null && d is not T)
-                d = VisualTreeHelper.GetParent(d);
-            return d as T;
-        }
+        // --- форварды XAML-хендлеров в общий RuleSetsGridBehavior ---
 
-        // --- Group header selection / collapse ---
+        private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e) => _behavior.OnGroupHeaderClick(sender, e);
+        private void OnGroupHeaderMouseMove(object sender, MouseEventArgs e) => _behavior.OnGroupHeaderMouseMove(sender, e);
+        private void OnGroupHeaderDragEnter(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragEnter(sender, e);
+        private void OnGroupHeaderDragOver(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragOver(sender, e);
+        private void OnGroupHeaderDragLeave(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragLeave(sender, e);
+        private void OnGroupHeaderDrop(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDrop(sender, e);
+        private void OnGroupHeaderBorderLoaded(object sender, RoutedEventArgs e) => _behavior.OnGroupHeaderBorderLoaded(sender, e);
+        private void OnRuleSetsGridPreviewLeftDown(object sender, MouseButtonEventArgs e) => _behavior.OnRuleSetsGridPreviewLeftDown(sender, e);
+        private void OnRuleSetsGridMouseMove(object sender, MouseEventArgs e) => _behavior.OnRuleSetsGridMouseMove(sender, e);
 
-        private void OnGroupHeaderBorderLoaded(object sender, RoutedEventArgs e)
-        {
-            if (sender is not Border border) return;
-            var exp = FindAncestor<Expander>(border);
-            if (exp?.DataContext is not CollectionViewGroup cvg) return;
-            var name = cvg.Name as string ?? "";
-            _groupHeaderBorders[name] = border;
-            border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
-            border.Unloaded += OnGroupHeaderBorderUnloaded;
-        }
-
-        private void OnGroupHeaderBorderUnloaded(object sender, RoutedEventArgs e)
-        {
-            if (sender is not Border border) return;
-            var exp = FindAncestor<Expander>(border);
-            if (exp?.DataContext is CollectionViewGroup cvg)
-                _groupHeaderBorders.Remove(cvg.Name as string ?? "");
-            border.Unloaded -= OnGroupHeaderBorderUnloaded;
-        }
-
-        private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e)
-        {
-            if (sender is not Border border) return;
-            var exp = FindAncestor<Expander>(border);
-            if (exp?.DataContext is not CollectionViewGroup cvg) return;
-            var name = cvg.Name as string ?? "";
-
-            e.Handled = true;
-            dgRuleSets.SelectedItems.Clear();
-
-            if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
-            {
-                if (!_selectedGroups.Remove(name))
-                    _selectedGroups.Add(name);
-            }
-            else
-            {
-                _selectedGroups.Clear();
-                _selectedGroups.Add(name);
-            }
-            UpdateGroupVisuals();
-        }
-
-        private void OnRuleSetsSelectionChanged(object sender, SelectionChangedEventArgs e)
-        {
-            if (e.AddedItems.Count > 0 && _selectedGroups.Count > 0)
-            {
-                _selectedGroups.Clear();
-                UpdateGroupVisuals();
-            }
-        }
-
-        private void UpdateGroupVisuals()
-        {
-            foreach (var (name, border) in _groupHeaderBorders)
-                if (border != null)
-                    border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
-        }
+        // --- сворачивание ветвей: персистентность в CollapsedGroups ---
 
         private void OnGroupHeaderLoaded(object sender, RoutedEventArgs e)
         {
-            if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+            if (sender is Expander exp && !RuleSetsGridBehavior.IsSentinelGroup(exp))
             {
-                var name = cvg.Name as string ?? "";
-                exp.IsExpanded = !CollapsedGroups.Contains(name);
+                var path = RuleSetsGridBehavior.GetGroupPath(exp);
+                exp.IsExpanded = !CollapsedGroups.Contains(path);
             }
         }
 
         private void OnGroupExpanded(object sender, RoutedEventArgs e)
         {
-            if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+            if (sender is Expander exp && exp.IsLoaded && !RuleSetsGridBehavior.IsSentinelGroup(exp))
             {
-                var name = cvg.Name as string ?? "";
-                if (CollapsedGroups.Remove(name))
+                var path = RuleSetsGridBehavior.GetGroupPath(exp);
+                if (CollapsedGroups.Remove(path))
                     SaveCollapsedGroups();
             }
         }
 
         private void OnGroupCollapsed(object sender, RoutedEventArgs e)
         {
-            if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+            if (sender is Expander exp && exp.IsLoaded && !RuleSetsGridBehavior.IsSentinelGroup(exp))
             {
-                var name = cvg.Name as string ?? "";
-                if (CollapsedGroups.Add(name))
+                var path = RuleSetsGridBehavior.GetGroupPath(exp);
+                if (CollapsedGroups.Add(path))
                     SaveCollapsedGroups();
             }
         }

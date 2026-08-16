@@ -164,6 +164,7 @@ public static class XlsxToSqliteImporter
 
     // ponytail: без конвертации — CREATE VIEW `data` над исходной таблицей.
     // Совпавшие с def заголовки → SqlName; несовпавшие попадают в view под своими именами.
+    // Текстовые колонки тримятся в view (ведущие/хвостовые пробелы), как на xlsx-импорте.
     // Исходная таблица не трогается; все обращения идут через view. Идемпотентно.
     // recreate=true — заменить существующий объект `data` (view от другого инструмента
     // с чужой схемой или старую конвертированную таблицу); исходная таблица не трогается.
@@ -191,12 +192,17 @@ public static class XlsxToSqliteImporter
         }
 
         var srcCols = new List<string>();
+        var srcTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         using (var pragma = conn.CreateCommand())
         {
             pragma.CommandText = $"PRAGMA table_info({Q(sourceTable)})";
             using var rdr = pragma.ExecuteReader();
             while (rdr.Read())
-                srcCols.Add(rdr.GetString(1));
+            {
+                var col = rdr.GetString(1);
+                srcCols.Add(col);
+                srcTypes[col] = rdr.GetString(2).ToUpperInvariant();
+            }
         }
         if (srcCols.Count == 0)
             throw new InvalidOperationException($"Таблица «{sourceTable}» не найдена.");
@@ -205,7 +211,15 @@ public static class XlsxToSqliteImporter
                          .ToDictionary(d => d.Header, d => d.SqlName);
         string ColName(string c) => rename.TryGetValue(c, out var s) ? s : c;
 
-        var selectCols = string.Join(", ", srcCols.Select(c => $"{Q(c)} AS {Q(ColName(c))}"));
+        // ponytail: текстовые колонки тримим прямо в view (ведущие/хвостовые пробелы). Внешняя .sqlite
+        // не проходит через Trim импортёра, иначе «F50.0703» и «  F50.0703 » стали бы двумя ключами.
+        bool IsText(string c) =>
+            rename.ContainsKey(c)
+                ? defs.First(d => d.Header == c).SqlType == "TEXT"
+                : srcTypes.TryGetValue(c, out var t) && t.Contains("TEXT");
+        string ColExpr(string c) => IsText(c) ? $"TRIM({Q(c)})" : Q(c);
+
+        var selectCols = string.Join(", ", srcCols.Select(c => $"{ColExpr(c)} AS {Q(ColName(c))}"));
         Exec(conn, $"CREATE VIEW {Q(viewName)} AS SELECT {selectCols} FROM {Q(sourceTable)};");
         conn.Close();
         SqliteConnection.ClearAllPools();

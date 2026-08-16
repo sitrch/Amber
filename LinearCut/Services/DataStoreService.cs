@@ -127,6 +127,18 @@ namespace LinearCut.Services
 
             var keys = GetKeyColumns();
             var vals = GetColumnsByType("IsVal");
+
+            // ponytail: нормализация ключей (Trim) — один артикул «F50.0703 » и «F50.0703» = одна группа.
+            // Без этого GetUniqueArticles возвращает два ключа, а DataView.RowFilter (= игнорирует хвостовые
+            // пробелы) читает в каждую группу объединение обеих -> удвоение деталей в раскрое.
+            foreach (var k in keys)
+            {
+                foreach (DataRow r in dt.Rows)
+                {
+                    if (r[k] is string s)
+                        r[k] = s.Trim();
+                }
+            }
             var qtys = GetColumnsByType("IsQty");
             var leftAngles = GetColumnsByType("IsLeftAngle");
             var rightAngles = GetColumnsByType("IsRightAngle");

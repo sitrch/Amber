@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using LinearCut.Models;
 
 namespace LinearCut.Services
@@ -116,7 +117,7 @@ namespace LinearCut.Services
         /// <param name="groups">Входные данные групп.</param>
         /// <param name="cutWidth">Ширина реза для нормализации длин деталей.</param>
         /// <returns>Список строк с описанием найденных ошибок.</returns>
-        public List<string> VerifyManualBarsIntegrity(List<OptimizationResult> results, IEnumerable<GroupData> groups, double cutWidth)
+        public List<string> VerifyManualBarsIntegrity(List<OptimizationResult> results, IEnumerable<GroupData> groups, double cutWidth, IDictionary<string, double> cutWidthByGroup = null)
         {
             var errors = new List<string>();
 
@@ -190,13 +191,17 @@ namespace LinearCut.Services
             var outputCounts = new Dictionary<double, int>();
             foreach (var result in results.Where(r => !r.IsManualCut))
             {
+                // ponytail: CutWidth задаётся per-артикул (эффективный пресет), поэтому вычитаем
+                // именно артикельный CutWidth. Иначе деталь с длиной raw + cwA уходит под ключ
+                // raw + (cwA - default) и не совпадает со входом -> ложная ошибка целостности.
+                double resultCutWidth = (cutWidthByGroup != null && result.GroupKey != null && cutWidthByGroup.TryGetValue(result.GroupKey, out var gcw)) ? gcw : cutWidth;
                 if (result.DetailedBars != null)
                 {
                     foreach (var bar in result.DetailedBars)
                     {
                         foreach (var part in bar.Parts)
                         {
-                            double rawLen = part.Length - cutWidth;
+                            double rawLen = part.Length - resultCutWidth;
                             if (outputCounts.ContainsKey(rawLen))
                                 outputCounts[rawLen]++;
                             else
@@ -206,12 +211,14 @@ namespace LinearCut.Services
                 }
             }
 
-            // Собираем количества из ручного результата
-            // ponytail: ResultTable группирует одинаковые хлысты в одну строку с Кол-во=N.
-            // Нужно умножать кол-во деталей на множитель строки, иначе grouped bars считаются по разу.
-            if (manualResult?.ResultTable != null)
+            // Собираем количества из ручных результатов (по одному на каждый артикул с ручным раскроем).
+            // ponytail: ранее считался лишь первый ручной результат (FirstOrDefault), поэтому при
+            // нескольких артикулах с ручным раскроем детали остальных терялись -> ложная ошибка целостности.
+            // ResultTable группирует одинаковые хлысты в одну строку с Кол-во=N — умножаем на множитель строки.
+            foreach (var manualRes in results.Where(r => r.IsManualCut))
             {
-                foreach (DataRow row in manualResult.ResultTable.Rows)
+                if (manualRes?.ResultTable == null) continue;
+                foreach (DataRow row in manualRes.ResultTable.Rows)
                 {
                     var partsStr = row["Раскрой"]?.ToString();
                     int barQty = row.Table.Columns.Contains("Кол-во") && row["Кол-во"] != DBNull.Value
@@ -291,6 +298,45 @@ namespace LinearCut.Services
         }
 
         /// <summary>
+        /// Проверяет, что разбиение на группы не дублирует и не теряет детали относительно
+        /// канонического источника (source). Каждая деталь должна попасть ровно в одну группу.
+        /// Считает qty только для строк с непустым _ArticleKey_ (строки с пустым артикулом в раскрой не идут).
+        /// Слепое пятно VerifyOptimization: вход там — сами группы, поэтому при «удвоении» (каждая группа
+        /// несёт объединение нескольких артикулов из-за неточного RowFilter) глобальные суммы сходятся.
+        /// Здесь вход сравнивается с независимым источником -> расхождение ловится.
+        /// </summary>
+        public bool VerifyGroupsAgainstSource(IEnumerable<GroupData> groups, DataTable source,
+            string valueColumnName, string qtyColumnName)
+        {
+            int Count(DataTable table)
+            {
+                int total = 0;
+                if (table == null) return 0;
+                foreach (DataRow row in table.Rows)
+                {
+                    if (table.Columns.Contains("_ArticleKey_"))
+                    {
+                        var ak = row["_ArticleKey_"]?.ToString();
+                        if (string.IsNullOrWhiteSpace(ak)) continue;
+                    }
+                    var valObj = row[valueColumnName];
+                    double l = (valObj == null || valObj == DBNull.Value) ? 0 : Convert.ToDouble(valObj);
+                    if (l <= 0) continue;
+                    var qtyObj = string.IsNullOrEmpty(qtyColumnName) ? null : row[qtyColumnName];
+                    if (qtyObj != null && qtyObj != DBNull.Value && !string.IsNullOrWhiteSpace(qtyObj.ToString()))
+                        total += Convert.ToInt32(qtyObj);
+                }
+                return total;
+            }
+
+            int sourceCount = Count(source);
+            int groupCount = 0;
+            foreach (var g in groups ?? Enumerable.Empty<GroupData>())
+                groupCount += Count(g?.Table);
+            return sourceCount == groupCount;
+        }
+
+        /// <summary>
         /// Главный метод запуска процесса раскроя. Подготавливает данные: вычитает детали, уже распиленные вручную,
         /// формирует список доступных остатков из ручного раскроя, затем вызывает <see cref="CutOptimizer"/>
         /// для каждой группы деталей (артикула) по очереди.
@@ -305,6 +351,21 @@ namespace LinearCut.Services
             IEnumerable<StockLengthModel> stocks,
             IReadOnlyList<ManualCutRow> manualCuts,
             PresetModel preset)
+        {
+            return OptimizeAllGroupsAsync(groups, stocks, manualCuts, preset, progress: null, ct: CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        /// <summary>
+        /// Асинхронная версия <see cref="OptimizeAllGroups"/> с прогрессом и отменой.
+        /// Синхронный overload делегирует сюда — единственная реализация.
+        /// </summary>
+        public async System.Threading.Tasks.Task<List<OptimizationResult>> OptimizeAllGroupsAsync(
+            IEnumerable<GroupData> groups,
+            IEnumerable<StockLengthModel> stocks,
+            IReadOnlyList<ManualCutRow> manualCuts,
+            PresetModel preset,
+            IProgress<OptimizationProgress> progress = null,
+            CancellationToken ct = default)
         {
             if (preset == null) preset = new PresetModel { TrimStart = 10, TrimEnd = 10, CutWidth = 4 };
 
@@ -402,7 +463,11 @@ namespace LinearCut.Services
                     originalRowIndex++;
                 }
 
-                var detailedBars = CutOptimizer.Optimize(pts, enabledStocks, preFilledBars, preset.TrimStart, preset.TrimEnd, preset.CutWidth);
+                var detailedBars = CutOptimizer.OptimizeDispatch(
+                    preset.Algorithm,
+                    pts, enabledStocks, preFilledBars,
+                    preset.TrimStart, preset.TrimEnd, preset.CutWidth,
+                    progress, ct);
 
                 // Разделяем хлысты: автоматические и хлысты-остатки ручного раскроя (IsFromManualCut)
                 var autoDetailedBars = detailedBars.Where(db => !db.IsFromManualCut).ToList();
@@ -561,6 +626,7 @@ namespace LinearCut.Services
 
             Diagnostic.LogCountDiagnostics(groups, results, enabledStocks, preFilledBars, manualParts);
 
+            await System.Threading.Tasks.Task.Yield();
             return results;
         }
 

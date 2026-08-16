@@ -116,7 +116,13 @@ public partial class ResultWindow : Window
         }
 
         var dir = LayoutStore.GetString("ExportDir", "");
-        var ruleSetName = _vm.SelectedRuleSet?.Name;
+        var enabledSets = _vm.RuleSets.Where(rs => rs.IsEnabled).ToList();
+        var ruleSetName = enabledSets.Count > 0
+            ? string.Join(" + ", enabledSets.Select(rs => rs.Name).Where(n => !string.IsNullOrWhiteSpace(n)))
+            : null;
+        var ruleSetFormula = enabledSets.Count > 0
+            ? string.Join("\n", enabledSets.Select(rs => rs.FullName).Where(n => !string.IsNullOrWhiteSpace(n)))
+            : null;
         if (string.IsNullOrWhiteSpace(ruleSetName))
             ruleSetName = !string.IsNullOrWhiteSpace(_vm.RulesFileName)
                 ? Path.GetFileNameWithoutExtension(_vm.RulesFileName)
@@ -135,7 +141,7 @@ public partial class ResultWindow : Window
         try
         {
             var includeCode = ShowCodeColumn.IsChecked == true;
-            ResultExport.Export(_result, dlg.FileName, includeCode);
+            ResultExport.Export(_result, dlg.FileName, includeCode, ruleSetName, ruleSetFormula);
             LayoutStore.SetString("ExportDir", Path.GetDirectoryName(dlg.FileName));
             LayoutStore.Save();
             ExportStatusText.Text = dlg.FileName;

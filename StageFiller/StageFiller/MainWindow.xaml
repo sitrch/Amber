@@ -4,7 +4,8 @@
         xmlns:shared="clr-namespace:Amber.Shared.UI;assembly=Shared"
          Title="{Binding WindowTitle}" Height="700" Width="1100"
          WindowStartupLocation="CenterScreen"
-         Icon="app.png">
+         Icon="app.png"
+         AllowDrop="True">
         <Window.Resources>
             <Style x:Key="ExcelLikeGrid" TargetType="DataGrid">
                 <Setter Property="GridLinesVisibility" Value="All"/>
@@ -38,6 +39,17 @@
                     </Style>
                 </Style.Resources>
             </Style>
+            <ControlTemplate x:Key="NestedGroupExpander" TargetType="Expander">
+                <StackPanel>
+                    <ContentPresenter ContentSource="Header"/>
+                    <ContentPresenter x:Name="ExpanderContent" Visibility="Collapsed"/>
+                </StackPanel>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsExpanded" Value="True">
+                        <Setter TargetName="ExpanderContent" Property="Visibility" Value="Visible"/>
+                    </Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate>
         </Window.Resources>
     <Grid Margin="8" x:Name="mainGrid">
         <Grid.ColumnDefinitions>
@@ -51,7 +63,7 @@
                 <Button DockPanel.Dock="Bottom" Content="Результат..." Height="32" Click="OnShowResultClick" Margin="0,0,0,16"/>
                 <StackPanel>
                     <TextBlock Text="Файл Excel" FontWeight="Bold" Margin="0,0,0,6"/>
-                    <Button Content="Открыть .xlsx" Height="32" Click="OnOpenFileClick"/>
+                    <Button Content="Открыть файл (.xlsx / .sqlite)" Height="40" Click="OnOpenFileClick"/>
                     <TextBlock Text="{Binding ExcelFileName}" Margin="0,4,0,0" FontSize="11" Foreground="#666"/>
 
                     <TextBlock Text="{Binding SheetLabel}" Margin="0,12,0,4"/>
@@ -74,6 +86,7 @@
                             </Style>
                         </Button.Style>
                     </Button>
+                    <Button Content="Пресеты наборов..." Height="28" Click="OnPresetsClick" Margin="0,4,0,0"/>
                 </StackPanel>
             </DockPanel>
         </Border>
@@ -120,7 +133,10 @@
                               CanUserSortColumns="False"
                               SelectionMode="Extended"
                               PreviewKeyDown="OnRuleSetsPreviewKeyDown"
-                              PreviewMouseRightButtonDown="OnRuleSetsPreviewRightMouseDown">
+                              PreviewMouseRightButtonDown="OnRuleSetsPreviewRightMouseDown"
+                              PreviewMouseLeftButtonDown="OnRuleSetsGridPreviewLeftDown"
+                              MouseMove="OnRuleSetsGridMouseMove"
+                              AllowDrop="True">
                         <DataGrid.ContextMenu>
                             <ContextMenu>
                                 <MenuItem Header="Создать" Click="OnContextCreate"/>
@@ -137,33 +153,80 @@
                                         <Setter Property="Template">
                                             <Setter.Value>
                                                 <ControlTemplate TargetType="GroupItem">
-                                                    <Expander IsExpanded="True"
+                                                    <Expander x:Name="grpExpander"
+                                                              Template="{StaticResource NestedGroupExpander}"
                                                               Background="#FFE0E0E0"
                                                               BorderBrush="#FFCCCCCC"
-                                                              BorderThickness="0,0,0,1"
                                                               Loaded="OnGroupHeaderLoaded"
                                                               Expanded="OnGroupExpanded"
                                                               Collapsed="OnGroupCollapsed">
+                                                        <Expander.Style>
+                                                            <Style TargetType="Expander">
+                                                                <Setter Property="BorderThickness" Value="0,0,0,1"/>
+                                                                <Setter Property="Padding" Value="0"/>
+                                                                <Setter Property="IsExpanded" Value="True"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding Name}" Value="&#xE000;">
+                                                                        <Setter Property="IsExpanded" Value="True"/>
+                                                                        <Setter Property="BorderThickness" Value="0"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Expander.Style>
                                                         <Expander.Header>
-                                                            <Border Background="Transparent"
+                                                            <Border x:Name="grpHeader"
+                                                                    Background="Transparent"
                                                                     PreviewMouseLeftButtonDown="OnGroupHeaderClick"
+                                                                    MouseMove="OnGroupHeaderMouseMove"
+                                                                    AllowDrop="True"
+                                                                    DragEnter="OnGroupHeaderDragEnter"
+                                                                    DragOver="OnGroupHeaderDragOver"
+                                                                    DragLeave="OnGroupHeaderDragLeave"
+                                                                    Drop="OnGroupHeaderDrop"
                                                                     Loaded="OnGroupHeaderBorderLoaded"
                                                                     CornerRadius="3" Padding="4,2">
-                                                                <TextBlock FontWeight="Bold">
-                                                                    <TextBlock.Style>
-                                                                        <Style TargetType="TextBlock">
-                                                                            <Setter Property="Text" Value="{Binding Name}"/>
-                                                                            <Style.Triggers>
-                                                                                <DataTrigger Binding="{Binding Name}" Value="">
-                                                                                    <Setter Property="Text" Value="(Без группы)"/>
-                                                                                </DataTrigger>
-                                                                                <DataTrigger Binding="{Binding Name}" Value="{x:Null}">
-                                                                                    <Setter Property="Text" Value="(Без группы)"/>
-                                                                                </DataTrigger>
-                                                                            </Style.Triggers>
-                                                                        </Style>
-                                                                    </TextBlock.Style>
-                                                                </TextBlock>
+                                                                <Border.Style>
+                                                                    <Style TargetType="Border">
+                                                                        <Style.Triggers>
+                                                                            <DataTrigger Binding="{Binding Name}" Value="&#xE000;">
+                                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                                            </DataTrigger>
+                                                                        </Style.Triggers>
+                                                                    </Style>
+                                                                </Border.Style>
+                                                                <StackPanel Orientation="Horizontal">
+                                                                    <ToggleButton x:Name="expToggle"
+                                                                                  IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource AncestorType=Expander}, Mode=TwoWay}"
+                                                                                  Focusable="False" IsTabStop="False"
+                                                                                  ClickMode="Press" Cursor="Hand">
+                                                                        <ToggleButton.Template>
+                                                                            <ControlTemplate TargetType="ToggleButton">
+                                                                                <TextBlock x:Name="arr" Text="▶" FontSize="10"
+                                                                                           VerticalAlignment="Center" Margin="0,0,4,0" Foreground="#555"/>
+                                                                                <ControlTemplate.Triggers>
+                                                                                    <Trigger Property="IsChecked" Value="True">
+                                                                                        <Setter TargetName="arr" Property="Text" Value="▼"/>
+                                                                                    </Trigger>
+                                                                                </ControlTemplate.Triggers>
+                                                                            </ControlTemplate>
+                                                                        </ToggleButton.Template>
+                                                                    </ToggleButton>
+                                                                    <TextBlock FontWeight="Bold" VerticalAlignment="Center">
+                                                                        <TextBlock.Style>
+                                                                            <Style TargetType="TextBlock">
+                                                                                <Setter Property="Text" Value="{Binding Name}"/>
+                                                                                <Style.Triggers>
+                                                                                    <DataTrigger Binding="{Binding Name}" Value="">
+                                                                                        <Setter Property="Text" Value="(Без группы)"/>
+                                                                                    </DataTrigger>
+                                                                                    <DataTrigger Binding="{Binding Name}" Value="{x:Null}">
+                                                                                        <Setter Property="Text" Value="(Без группы)"/>
+                                                                                    </DataTrigger>
+                                                                                </Style.Triggers>
+                                                                            </Style>
+                                                                        </TextBlock.Style>
+                                                                    </TextBlock>
+                                                                </StackPanel>
                                                             </Border>
                                                         </Expander.Header>
                                                         <ItemsPresenter Margin="16,0,0,0"/>
@@ -185,7 +248,7 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTextColumn Header="Название" Binding="{Binding Name}"/>
+                            <DataGridTextColumn Header="Набор" Binding="{Binding FullName}"/>
                             <DataGridTextColumn Header="Описание" Binding="{Binding Description}"/>
                         </DataGrid.Columns>
                     </DataGrid>
@@ -204,13 +267,7 @@
                               IsReadOnly="True"
                               CanUserAddRows="False">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Плоскость" Binding="{Binding Plane}"/>
-                            <DataGridTextColumn Header="Этаж от" Binding="{Binding FloorStart}"/>
-                            <DataGridTextColumn Header="Этаж до" Binding="{Binding FloorEnd}"/>
-                            <DataGridTextColumn Header="Стойка от" Binding="{Binding RackStart}"/>
-                            <DataGridTextColumn Header="Стойка до" Binding="{Binding RackEnd}"/>
-                            <DataGridTextColumn Header="Размещение" Binding="{Binding Placements}"/>
-                            <DataGridTextColumn Header="Наборы" Binding="{Binding Sets}"/>
+                            <DataGridTextColumn Header="Описание правила" Binding="{Binding Description}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>

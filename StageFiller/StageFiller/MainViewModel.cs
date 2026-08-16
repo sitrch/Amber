@@ -38,7 +38,8 @@ public class MainViewModel : INotifyPropertyChanged
     public ObservableCollection<RuleSet> RuleSets { get; } = new();
     public ObservableCollection<Rule> CurrentRules { get; } = new();
     public HashSet<string> CollapsedGroups { get; } = new();
-    private readonly List<string> _groupOrder = new();
+    // ponytail: порядок групп и мутации Group/OrderInGroup делегированы в общий RuleSetGrouping (Shared).
+    private readonly RuleSetGrouping _grouping;
 
     private string _selectedSheet;
     public string SelectedSheet
@@ -142,22 +143,14 @@ public class MainViewModel : INotifyPropertyChanged
 
     public MainViewModel()
     {
+        _grouping = new RuleSetGrouping(() => RuleSets);
         LoadCollapsedGroups();
         LoadGroupOrder();
         var view = CollectionViewSource.GetDefaultView(RuleSets);
-        view.GroupDescriptions.Add(new PropertyGroupDescription("Group"));
-        ((ListCollectionView)view).CustomSort = new RuleSetComparer(this);
-    }
-
-    private class RuleSetComparer(MainViewModel vm) : System.Collections.IComparer
-    {
-        public int Compare(object x, object y)
-        {
-            if (x is not RuleSet a || y is not RuleSet b) return 0;
-            var cmp = vm.GroupOrderIndex(a.Group ?? "")
-                       .CompareTo(vm.GroupOrderIndex(b.Group ?? ""));
-            return cmp != 0 ? cmp : a.OrderInGroup.CompareTo(b.OrderInGroup);
-        }
+        view.GroupDescriptions.Add(new PropertyGroupDescription("Group0"));
+        view.GroupDescriptions.Add(new PropertyGroupDescription("Group1"));
+        view.GroupDescriptions.Add(new PropertyGroupDescription("Group2"));
+        ((ListCollectionView)view).CustomSort = _grouping.CreateComparer();
     }
 
     // --- Группы ---
@@ -180,35 +173,25 @@ public class MainViewModel : INotifyPropertyChanged
     {
         var saved = LayoutStore.GetString("GroupOrder", "");
         if (!string.IsNullOrEmpty(saved))
-            _groupOrder.AddRange(saved.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+            foreach (var g in saved.Split('\n', StringSplitOptions.RemoveEmptyEntries))
+                _grouping.GroupOrder.Add(g);
     }
 
     private void SaveGroupOrder()
     {
-        LayoutStore.SetString("GroupOrder", string.Join("\n", _groupOrder));
+        LayoutStore.SetString("GroupOrder", string.Join("\n", _grouping.GroupOrder));
         LayoutStore.Save();
     }
 
-    // ponytail: keep _groupOrder in sync — drop gone groups, append new ones at the end
-    private void SyncGroupOrder()
-    {
-        var existing = RuleSets.Select(rs => rs.Group ?? "").Distinct().ToHashSet();
-        _groupOrder.RemoveAll(g => !existing.Contains(g));
-        foreach (var g in existing.Where(g => !_groupOrder.Contains(g)).OrderBy(g => g))
-            _groupOrder.Add(g);
-    }
+    // ponytail: порядок групп синхронизируется в общем RuleSetGrouping.
+    private void SyncGroupOrder() => _grouping.SyncGroupOrder();
 
-    internal int GroupOrderIndex(string g)
-    {
-        var idx = _groupOrder.IndexOf(g);
-        return idx >= 0 ? idx : _groupOrder.Count;
-    }
+    // ponytail: path helpers делегированы в RuleSetGrouping (статические forwarders для тестов).
+    public static string PathAtLevel(string group, int level) => RuleSetGrouping.PathAtLevel(group, level);
+    public static string ParentOf(string path) => RuleSetGrouping.ParentOf(path);
+    public static int DepthOf(string path) => RuleSetGrouping.DepthOf(path);
 
-    public List<string> GetGroups()
-    {
-        SyncGroupOrder();
-        return _groupOrder.Where(g => !string.IsNullOrEmpty(g)).ToList();
-    }
+    public List<string> GetGroups() => _grouping.GetGroups();
 
     // ponytail: выбранный элемент дропдауна → список значений колонки «Группа» для фильтра.
     // Виртуальный элемент «Отгрузка (Комплектующие+Материалы)» → оба значения (IN).
@@ -221,55 +204,33 @@ public class MainViewModel : INotifyPropertyChanged
     }
 
     private int NextOrderInGroup(string group) =>
-        RuleSets.Where(r => r.Group == group)
-                .Select(r => r.OrderInGroup)
-                .DefaultIfEmpty(-1)
-                .Max() + 1;
+        RuleSetGrouping.NextOrderInGroup(group ?? "", RuleSets);
 
     private void RefreshView()
     {
-        SyncGroupOrder();
+        _grouping.SyncGroupOrder();
         CollectionViewSource.GetDefaultView(RuleSets).Refresh();
     }
 
     public void AddRuleSet(RuleSet rs)
     {
-        rs.OrderInGroup = NextOrderInGroup(rs.Group);
+        _grouping.AddRuleSet(rs);
         RuleSets.Add(rs);
         RefreshView();
     }
 
-    public void AssignGroup(List<RuleSet> items, string groupName)
+    public void AssignGroup(List<RuleSet> items, string path)
     {
-        var changed = items.Where(i => i.Group != groupName).ToList();
-        if (changed.Count == 0) return;
-        var baseOrder = NextOrderInGroup(groupName);
-        for (int i = 0; i < changed.Count; i++)
+        if (_grouping.AssignGroup(items, path))
         {
-            changed[i].Group = groupName;
-            changed[i].OrderInGroup = baseOrder + i;
+            RefreshView();
+            MarkDirty();
         }
-        RefreshView();
-        MarkDirty();
     }
 
-    public void MoveGroups(List<string> groups, int direction)
+    public void MoveGroups(List<string> groupPaths, int direction)
     {
-        SyncGroupOrder();
-        var ordered = direction < 0
-            ? groups.OrderBy(GroupOrderIndex).ToList()
-            : groups.OrderByDescending(GroupOrderIndex).ToList();
-        var changed = false;
-        foreach (var g in ordered)
-        {
-            var idx = _groupOrder.IndexOf(g);
-            var newIdx = idx + direction;
-            if (newIdx < 0 || newIdx >= _groupOrder.Count) continue;
-            if (groups.Contains(_groupOrder[newIdx])) continue;
-            (_groupOrder[idx], _groupOrder[newIdx]) = (_groupOrder[newIdx], _groupOrder[idx]);
-            changed = true;
-        }
-        if (changed)
+        if (_grouping.MoveGroups(groupPaths, direction))
         {
             RefreshView();
             SaveGroupOrder();
@@ -277,33 +238,24 @@ public class MainViewModel : INotifyPropertyChanged
         }
     }
 
+    // --- перетаскивание ветвей (drag&drop) ---
+
+    // ponytail: логика CanReparent делегирована в RuleSetGrouping (forwarder для тестов).
+    public static bool CanReparent(string sourcePath, string targetParentPath, IEnumerable<string> allGroups)
+        => RuleSetGrouping.CanReparent(sourcePath, targetParentPath, allGroups);
+
+    public void ReparentGroup(string sourcePath, string targetParentPath)
+    {
+        if (_grouping.ReparentGroup(sourcePath, targetParentPath))
+        {
+            RefreshView();
+            MarkDirty();
+        }
+    }
+
     public void MoveItems(List<RuleSet> selected, int direction)
     {
-        var changed = false;
-        foreach (var grp in selected.GroupBy(i => i.Group ?? ""))
-        {
-            var groupItems = RuleSets
-                .Where(rs => (rs.Group ?? "") == grp.Key)
-                .OrderBy(rs => rs.OrderInGroup)
-                .ToList();
-
-            var ordered = direction < 0
-                ? grp.OrderBy(i => i.OrderInGroup).ToList()
-                : grp.OrderByDescending(i => i.OrderInGroup).ToList();
-
-            foreach (var item in ordered)
-            {
-                var idx = groupItems.IndexOf(item);
-                var newIdx = idx + direction;
-                if (newIdx < 0 || newIdx >= groupItems.Count) continue;
-                if (selected.Contains(groupItems[newIdx])) continue;
-                (item.OrderInGroup, groupItems[newIdx].OrderInGroup) =
-                    (groupItems[newIdx].OrderInGroup, item.OrderInGroup);
-                (groupItems[idx], groupItems[newIdx]) = (groupItems[newIdx], groupItems[idx]);
-                changed = true;
-            }
-        }
-        if (changed)
+        if (_grouping.MoveItems(selected, direction))
         {
             RefreshView();
             MarkDirty();

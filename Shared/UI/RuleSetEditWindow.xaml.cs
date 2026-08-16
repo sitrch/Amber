@@ -7,20 +7,33 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Amber.Shared.Models;
+using Amber.Shared.Services;
 
 namespace Amber.Shared.UI;
 
 public partial class RuleSetEditWindow : Window
 {
+    private const string NoPresetName = "— Без пресета —";
+
     private Rule _placementRule;
-    private Rule _setRule;
     private string _originalSnapshot;
+    private readonly string _sourceGroup;
+    private readonly int _sourceOrderInGroup;
+    private readonly bool _sourceIsEnabled;
+
+    // Пресеты наборов: имена в дропдауне колонки «Наборы», объекты — для применения к правилу.
+    private List<SetConfig> _presets = new();
+    private bool _isSyncingSets;
+    public ObservableCollection<string> PresetNames { get; } = new();
 
     public string EditName { get => _editName; set { _editName = value; NPC(); } }
     private string _editName = "";
     public string EditDescription { get => _editDescription; set { _editDescription = value; NPC(); } }
     private string _editDescription = "";
+    public string EditAutoName { get => _editAutoName; set { _editAutoName = value; NPC(); } }
+    private string _editAutoName = "";
     public IList<string> PlaneValues { get; }
     public IList<string> FloorValues { get; }
     public IList<string> RackValues { get; }
@@ -37,6 +50,9 @@ public partial class RuleSetEditWindow : Window
         IList<string> setValues)
     {
         InitializeComponent();
+        _sourceGroup = ruleSet.Group ?? "";
+        _sourceOrderInGroup = ruleSet.OrderInGroup;
+        _sourceIsEnabled = ruleSet.IsEnabled;
         EditName = ruleSet.Name;
         EditDescription = ruleSet.Description;
         PlaneValues = planeValues;
@@ -46,15 +62,57 @@ public partial class RuleSetEditWindow : Window
         SetValues = setValues;
         foreach (var r in ruleSet.Rules)
             EditRules.Add(r.Clone());
+        EditRules.CollectionChanged += (_, _) => { WireRules(); RefreshAutoName(); };
+        WireRules();
+        RefreshAutoName();
+        ReloadPresets();
         _originalSnapshot = Snapshot();
         DataContext = this;
     }
+
+    private void ReloadPresets()
+    {
+        _presets = SetConfigStore.Load(SetConfigStore.DefaultPath);
+        PresetNames.Clear();
+        PresetNames.Add(NoPresetName);
+        foreach (var p in _presets.OrderBy(p => p.Name))
+            PresetNames.Add(p.Name);
+    }
+
+    // Автоназвание набора фильтров пересчитывается при любом изменении правил.
+    private void WireRules()
+    {
+        foreach (var r in EditRules)
+            r.PropertyChanged -= OnRuleChanged;
+        foreach (var r in EditRules)
+            r.PropertyChanged += OnRuleChanged;
+    }
+
+    private void OnRuleChanged(object sender, PropertyChangedEventArgs e) => RefreshAutoName();
+
+    private void RefreshAutoName() => EditAutoName = RuleSet.BuildAutoName(EditRules, _presets);
 
     protected override void OnClosing(CancelEventArgs e)
     {
         if (DialogResult == true) return;
         if (Snapshot() != _originalSnapshot)
+        {
+            if (HasRangeErrors(out var msg))
+            {
+                e.Cancel = true;
+                MessageBox.Show(this, msg, "Некорректные диапазоны", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             DialogResult = true;
+        }
+    }
+
+    // Этаж/Стойка «до» не могут быть меньше «от» — блокируем сохранение с предупреждением.
+    private bool HasRangeErrors(out string message)
+    {
+        var errors = EditRules.SelectMany(r => r.ValidateRanges()).ToList();
+        message = string.Join(Environment.NewLine, errors);
+        return errors.Count > 0;
     }
 
     private string Snapshot()
@@ -121,37 +179,108 @@ public partial class RuleSetEditWindow : Window
         PlacementPopup.IsOpen = false;
     }
 
-    private void OnSetsButtonClick(object sender, RoutedEventArgs e)
+    // --- Колонка «Наборы»: выпадающий список пресетов ---
+
+    private void OnSetsComboDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (sender is Button btn && btn.DataContext is Rule rule)
-        {
-            _setRule = rule;
-            var selected = rule.Sets.Split('/', StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => s.Trim()).ToHashSet();
-            SetsList.ItemsSource = SetValues
-                .Select(v => new CheckItem { Value = v, IsChecked = selected.Contains(v) })
-                .ToList();
-            SetsPopup.IsOpen = true;
-        }
+        if (sender is not ComboBox cb || cb.DataContext is not Rule rule) return;
+        _isSyncingSets = true;
+        cb.SelectedItem = PresetNameFor(rule);
+        _isSyncingSets = false;
     }
 
-    private void OnSetsOkClick(object sender, RoutedEventArgs e)
+    private void OnSetsComboSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (_setRule != null && SetsList.ItemsSource is IEnumerable<CheckItem> items)
-            _setRule.Sets = string.Join("/", items.Where(i => i.IsChecked).Select(i => i.Value));
-        SetsPopup.IsOpen = false;
+        if (_isSyncingSets || sender is not ComboBox cb || cb.DataContext is not Rule rule) return;
+        var name = cb.SelectedItem as string;
+        if (string.IsNullOrEmpty(name) || name == NoPresetName)
+        {
+            // ponytail: «Без пресета» сбрасывает только наборы; тип размещения (Стойка/Ригель)
+            // остаётся за колонкой «Размещение».
+            rule.Sets = "";
+            return;
+        }
+        ApplyPreset(_presets.FirstOrDefault(p => p.Name == name), rule);
+    }
+
+    private string PresetNameFor(Rule rule)
+    {
+        var match = _presets.FirstOrDefault(p => p.Matches(rule));
+        return match != null ? match.Name : NoPresetName;
+    }
+
+    // ponytail: применение пресета с понятной ошибкой в UI вместо падения
+    // (резервные символы в имени набора → InvalidOperationException из ApplyTo).
+    private void ApplyPreset(SetConfig preset, Rule rule)
+    {
+        if (preset == null || rule == null) return;
+        try
+        {
+            preset.ApplyTo(rule);
+        }
+        catch (InvalidOperationException ex)
+        {
+            MessageBox.Show(this, ex.Message, "Пресет наборов", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     private void OnSaveClick(object sender, RoutedEventArgs e)
     {
+        if (HasRangeErrors(out var msg))
+        {
+            MessageBox.Show(this, msg, "Некорректные диапазоны", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
         DialogResult = true;
         Close();
+    }
+
+    private void OnPresetsClick(object sender, RoutedEventArgs e)
+    {
+        var rule = RulesGrid.SelectedItem as Rule;
+        var win = new PresetsWindow(SetValues, rule, SetConfigStore.DefaultPath) { Owner = this };
+        if (win.ShowDialog() == true && win.Result != null && rule != null)
+        {
+            ApplyPreset(win.Result, rule);
+            WireRules();
+            SyncSetCombo(rule);
+        }
+        ReloadPresets();
+    }
+
+    private void SyncSetCombo(Rule rule)
+    {
+        if (RulesGrid.ItemContainerGenerator.ContainerFromItem(rule) is DataGridRow row)
+        {
+            var combo = FindVisualChild<ComboBox>(row);
+            if (combo != null)
+            {
+                _isSyncingSets = true;
+                combo.SelectedItem = PresetNameFor(rule);
+                _isSyncingSets = false;
+            }
+        }
+    }
+
+    private static T FindVisualChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var found = FindVisualChild<T>(child);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     public RuleSet GetResult() => new()
     {
         Name = EditName,
         Description = EditDescription,
+        Group = _sourceGroup,
+        OrderInGroup = _sourceOrderInGroup,
+        IsEnabled = _sourceIsEnabled,
         Rules = EditRules.ToList()
     };
 

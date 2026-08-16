@@ -65,6 +65,10 @@ namespace LinearCut.Controls
         private string _groupColumn;
 
         public List<RuleSet> GetAllRuleSets() => ruleSetControl.GetAllRuleSets();
+        public List<RuleSet> GetEnabledRuleSets() => ruleSetControl.GetEnabledRuleSets();
+
+        // Сохраняет порядок/состояние наборов правил (при переключении вкладок и закрытии программы).
+        public void PersistRuleSetState() => ruleSetControl.PersistOrderAndState();
 
         public bool RuleSetMultiSelectEnabled => ruleSetControl.MultiSelectEnabled;
         public int EnabledRuleSetCount => ruleSetControl.EnabledRuleSetCount;
@@ -692,8 +696,10 @@ namespace LinearCut.Controls
                     });
                 }
 
-                // ponytail: only columns the sheet actually has (no synthetic/empty role columns)
-                _presentSqlCols = XlsxToSqliteImporter.MatchedSqlNames(_fileBytes, sheet, LinearCutColumns.Definitions);
+                // ponytail: only columns the sheet actually has (no synthetic/empty role columns).
+                // overrides MUST be passed — a renamed role column (e.g. "Заготовка" → length)
+                // must stay present, else ProcessData does r["Заготовка"] on a table lacking it.
+                _presentSqlCols = XlsxToSqliteImporter.MatchedSqlNames(_fileBytes, sheet, LinearCutColumns.Definitions, headerOverrides);
 
                 // ponytail: load filtered rows, not the full table
                 var ruleSets = GetAllRuleSets();
@@ -761,6 +767,23 @@ public List<string> GetCheckedCols(string colType)
                 .Select(r => r["ColName"].ToString())
                 .ToList();
             return result;
+        }
+
+        /// <summary>
+        /// Возвращает сопоставление «роль → столбцы исходной таблицы» по настроенным ролям.
+        /// </summary>
+        public Dictionary<string, List<string>> GetRoleColumns()
+        {
+            return new Dictionary<string, List<string>>
+            {
+                ["IsKey"] = GetCheckedCols("IsKey"),
+                ["IsName"] = GetCheckedCols("IsName"),
+                ["IsVal"] = GetCheckedCols("IsVal"),
+                ["IsQty"] = GetCheckedCols("IsQty"),
+                ["IsLeftAngle"] = GetCheckedCols("IsLeftAngle"),
+                ["IsRightAngle"] = GetCheckedCols("IsRightAngle"),
+                ["IsColor"] = GetCheckedCols("IsColor"),
+            };
         }
 
         /// <summary>
@@ -1254,53 +1277,8 @@ private void AutoAssignColumnRoles(DataTable columnConfig)
 
         private void OnAddPreset(object sender, RoutedEventArgs e)
         {
-            var inputWindow = new Window
-            {
-                Title = "Добавить пресет",
-                Width = 350,
-                Height = 280,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                ResizeMode = ResizeMode.NoResize
-            };
-
-            var panel = new Grid { Margin = new Thickness(10) };
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            panel.Children.Add(new TextBlock { Text = "Название:", VerticalAlignment = VerticalAlignment.Center });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 0); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbName = new TextBox { Text = "Новый пресет", Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbName); Grid.SetRow(tbName, 0); Grid.SetColumn(tbName, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Обрезка начало:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 1); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbTrimStart = new TextBox { Text = "10", Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbTrimStart); Grid.SetRow(tbTrimStart, 1); Grid.SetColumn(tbTrimStart, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Обрезка конец:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 2); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbTrimEnd = new TextBox { Text = "10", Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbTrimEnd); Grid.SetRow(tbTrimEnd, 2); Grid.SetColumn(tbTrimEnd, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Ширина реза:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 3); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbCutWidth = new TextBox { Text = "4", Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbCutWidth); Grid.SetRow(tbCutWidth, 3); Grid.SetColumn(tbCutWidth, 1);
-
-            var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-            var btnOk = new Button { Content = "OK", Width = 70, Margin = new Thickness(0, 0, 5, 0) };
-            var btnCancel = new Button { Content = "Отмена", Width = 70 };
-            btnOk.Click += (s, ev) => { inputWindow.DialogResult = true; inputWindow.Close(); };
-            btnCancel.Click += (s, ev) => { inputWindow.DialogResult = false; inputWindow.Close(); };
-            btnPanel.Children.Add(btnOk);
-            btnPanel.Children.Add(btnCancel);
-            panel.Children.Add(btnPanel); Grid.SetRow(btnPanel, 4); Grid.SetColumnSpan(btnPanel, 2);
-            inputWindow.Content = panel;
+            var inputWindow = CreatePresetDialog("Добавить пресет", "Новый пресет", 10, 10, 4, 0,
+                out var tbName, out var tbTrimStart, out var tbTrimEnd, out var tbCutWidth, out var cbAlgorithm);
 
             if (inputWindow.ShowDialog() == true)
             {
@@ -1309,12 +1287,86 @@ private void AutoAssignColumnRoles(DataTable columnConfig)
                     Name = tbName.Text,
                     TrimStart = double.TryParse(tbTrimStart.Text, out var ts) ? ts : 10,
                     TrimEnd = double.TryParse(tbTrimEnd.Text, out var te) ? te : 10,
-                    CutWidth = double.TryParse(tbCutWidth.Text, out var cw) ? cw : 4
+                    CutWidth = double.TryParse(tbCutWidth.Text, out var cw) ? cw : 4,
+                    Algorithm = (CutAlgorithm)cbAlgorithm.SelectedIndex
                 });
                 dgPresets.Items.Refresh();
                 UpdateDefaultCombos();
                 CutSettingsProvider.SaveAll(_presets);
             }
+        }
+
+        /// <summary>
+        /// Строит окно редактирования пресета: поля формы, кнопки OK/Отмена прижаты к нижнему
+        /// правому углу, размер окна восстанавливается из настроек и сохраняется при закрытии.
+        /// </summary>
+        private Window CreatePresetDialog(string title, string name,
+            double trimStart, double trimEnd, double cutWidth, int algorithmIndex,
+            out TextBox tbName, out TextBox tbTrimStart, out TextBox tbTrimEnd,
+            out TextBox tbCutWidth, out ComboBox cbAlgorithm)
+        {
+            var (width, height) = CutSettingsProvider.LoadPresetDialogSize();
+            var inputWindow = new Window
+            {
+                Title = title,
+                Width = Math.Max(width, 350),
+                Height = Math.Max(height, 330),
+                MinWidth = 350,
+                MinHeight = 330,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner
+            };
+
+            var panel = new Grid { Margin = new Thickness(10) };
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            panel.Children.Add(new TextBlock { Text = "Название:", VerticalAlignment = VerticalAlignment.Center });
+            Grid.SetRow((panel.Children[^1] as TextBlock), 0); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
+            tbName = new TextBox { Text = name, Margin = new Thickness(0, 5, 0, 0) };
+            panel.Children.Add(tbName); Grid.SetRow(tbName, 0); Grid.SetColumn(tbName, 1);
+
+            panel.Children.Add(new TextBlock { Text = "Обрезка начало:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            Grid.SetRow((panel.Children[^1] as TextBlock), 1); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
+            tbTrimStart = new TextBox { Text = trimStart.ToString(), Margin = new Thickness(0, 5, 0, 0) };
+            panel.Children.Add(tbTrimStart); Grid.SetRow(tbTrimStart, 1); Grid.SetColumn(tbTrimStart, 1);
+
+            panel.Children.Add(new TextBlock { Text = "Обрезка конец:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            Grid.SetRow((panel.Children[^1] as TextBlock), 2); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
+            tbTrimEnd = new TextBox { Text = trimEnd.ToString(), Margin = new Thickness(0, 5, 0, 0) };
+            panel.Children.Add(tbTrimEnd); Grid.SetRow(tbTrimEnd, 2); Grid.SetColumn(tbTrimEnd, 1);
+
+            panel.Children.Add(new TextBlock { Text = "Ширина реза:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            Grid.SetRow((panel.Children[^1] as TextBlock), 3); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
+            tbCutWidth = new TextBox { Text = cutWidth.ToString(), Margin = new Thickness(0, 5, 0, 0) };
+            panel.Children.Add(tbCutWidth); Grid.SetRow(tbCutWidth, 3); Grid.SetColumn(tbCutWidth, 1);
+
+            panel.Children.Add(new TextBlock { Text = "Алгоритм:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
+            Grid.SetRow((panel.Children[^1] as TextBlock), 4); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
+            cbAlgorithm = new ComboBox { Margin = new Thickness(0, 5, 0, 0), SelectedIndex = algorithmIndex };
+            foreach (var a in Enum.GetValues<CutAlgorithm>())
+                cbAlgorithm.Items.Add(a.DisplayName());
+            panel.Children.Add(cbAlgorithm); Grid.SetRow(cbAlgorithm, 4); Grid.SetColumn(cbAlgorithm, 1);
+
+            var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
+            var btnOk = new Button { Content = "OK", Width = 70, Margin = new Thickness(0, 0, 5, 0) };
+            var btnCancel = new Button { Content = "Отмена", Width = 70 };
+            btnOk.Click += (s, ev) => { inputWindow.DialogResult = true; inputWindow.Close(); };
+            btnCancel.Click += (s, ev) => { inputWindow.DialogResult = false; inputWindow.Close(); };
+            btnPanel.Children.Add(btnOk);
+            btnPanel.Children.Add(btnCancel);
+            panel.Children.Add(btnPanel); Grid.SetRow(btnPanel, 6); Grid.SetColumnSpan(btnPanel, 2);
+            inputWindow.Content = panel;
+
+            inputWindow.Closing += (s, ev) =>
+                CutSettingsProvider.SavePresetDialogSize(inputWindow.Width, inputWindow.Height);
+            return inputWindow;
         }
 
         private void OnPresetRightClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -1342,53 +1394,9 @@ private void AutoAssignColumnRoles(DataTable columnConfig)
             if (rowIndex < 0 || rowIndex >= _presets.Count) return;
             var preset = _presets[rowIndex];
 
-            var inputWindow = new Window
-            {
-                Title = "Редактировать пресет",
-                Width = 350,
-                Height = 280,
-                WindowStartupLocation = WindowStartupLocation.CenterOwner,
-                ResizeMode = ResizeMode.NoResize
-            };
-
-            var panel = new Grid { Margin = new Thickness(10) };
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-            panel.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            panel.Children.Add(new TextBlock { Text = "Название:", VerticalAlignment = VerticalAlignment.Center });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 0); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbName = new TextBox { Text = preset.Name, Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbName); Grid.SetRow(tbName, 0); Grid.SetColumn(tbName, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Обрезка начало:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 1); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbTrimStart = new TextBox { Text = preset.TrimStart.ToString(), Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbTrimStart); Grid.SetRow(tbTrimStart, 1); Grid.SetColumn(tbTrimStart, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Обрезка конец:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 2); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbTrimEnd = new TextBox { Text = preset.TrimEnd.ToString(), Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbTrimEnd); Grid.SetRow(tbTrimEnd, 2); Grid.SetColumn(tbTrimEnd, 1);
-
-            panel.Children.Add(new TextBlock { Text = "Ширина реза:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 5, 0, 0) });
-            Grid.SetRow((panel.Children[^1] as TextBlock), 3); Grid.SetColumn((panel.Children[^1] as TextBlock), 0);
-            var tbCutWidth = new TextBox { Text = preset.CutWidth.ToString(), Margin = new Thickness(0, 5, 0, 0) };
-            panel.Children.Add(tbCutWidth); Grid.SetRow(tbCutWidth, 3); Grid.SetColumn(tbCutWidth, 1);
-
-            var btnPanel = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
-            var btnOk = new Button { Content = "OK", Width = 70, Margin = new Thickness(0, 0, 5, 0) };
-            var btnCancel = new Button { Content = "Отмена", Width = 70 };
-            btnOk.Click += (s, ev) => { inputWindow.DialogResult = true; inputWindow.Close(); };
-            btnCancel.Click += (s, ev) => { inputWindow.DialogResult = false; inputWindow.Close(); };
-            btnPanel.Children.Add(btnOk);
-            btnPanel.Children.Add(btnCancel);
-            panel.Children.Add(btnPanel); Grid.SetRow(btnPanel, 4); Grid.SetColumnSpan(btnPanel, 2);
-            inputWindow.Content = panel;
+            var inputWindow = CreatePresetDialog("Редактировать пресет", preset.Name,
+                preset.TrimStart, preset.TrimEnd, preset.CutWidth, (int)preset.Algorithm,
+                out var tbName, out var tbTrimStart, out var tbTrimEnd, out var tbCutWidth, out var cbAlgorithm);
 
             if (inputWindow.ShowDialog() == true)
             {
@@ -1396,6 +1404,7 @@ private void AutoAssignColumnRoles(DataTable columnConfig)
                 preset.TrimStart = double.TryParse(tbTrimStart.Text, out var ts) ? ts : preset.TrimStart;
                 preset.TrimEnd = double.TryParse(tbTrimEnd.Text, out var te) ? te : preset.TrimEnd;
                 preset.CutWidth = double.TryParse(tbCutWidth.Text, out var cw) ? cw : preset.CutWidth;
+                preset.Algorithm = (CutAlgorithm)cbAlgorithm.SelectedIndex;
                 dgPresets.Items.Refresh();
                 CutSettingsProvider.SaveAll(_presets);
                 UpdateDefaultCombos();

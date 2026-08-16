@@ -202,6 +202,43 @@ namespace LinearCut.Tests
             Assert.Contains("A", articles);
             Assert.Contains("B", articles);
         }
+
+        [Fact]
+        public void ProcessData_TrimsKeyColumns_TrailingAndLeadingSpaceIsOneArticle()
+        {
+            // Регрессия: «F50.0703», «F50.0703 » и «  F50.0703» должны быть ОДНИМ артикулом.
+            // Раньше создавались две группы, а DataView.RowFilter (= игнорирует хвостовые пробелы)
+            // клал в каждую группу объединение обеих -> удвоение деталей в раскрое.
+            var rawData = new DataTable();
+            rawData.Columns.Add("Артикул", typeof(string));
+            rawData.Columns.Add("Длина", typeof(string));
+            rawData.Columns.Add("Количество", typeof(string));
+
+            rawData.Rows.Add("F50.0703", "1000", "1");
+            rawData.Rows.Add("F50.0703 ", "2000", "2");
+            rawData.Rows.Add("  F50.0703", "3000", "4");
+            rawData.Rows.Add("B", "1500", "3");
+
+            var columnConfig = CreateColumnConfig(
+                ("Артикул", true, false, false, false, false, false, false),
+                ("Длина", false, false, true, false, false, false, false),
+                ("Количество", false, false, false, true, false, false, false)
+            );
+
+            DataStoreService.Instance.Initialize(rawData, columnConfig);
+
+            var articles = DataStoreService.Instance.GetUniqueArticles();
+            Assert.Equal(2, articles.Count);
+            Assert.Contains("F50.0703", articles);
+            Assert.DoesNotContain("F50.0703 ", articles);
+            Assert.Contains("B", articles);
+
+            // Все три строки попадают в одну группу, qty суммируется, без удвоения.
+            var view = DataStoreService.Instance.GetArticleView("F50.0703");
+            Assert.NotNull(view);
+            int totalQty = view.Cast<DataRowView>().Sum(drv => Convert.ToInt32(drv.Row["Количество"]));
+            Assert.Equal(7, totalQty);
+        }
     }
 }
 

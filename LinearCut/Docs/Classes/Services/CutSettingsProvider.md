@@ -15,8 +15,8 @@
 ## Основные методы
 
 ### Работа с пресетами
-- **`LoadAll()`**: Читает список `PresetModel` (элементы `<Preset>`). Если файла нет, возвращает пресет по умолчанию (торцовка: 10/10, ширина реза: 4).
-- **`SaveAll(List<PresetModel> presets)`**: Перезаписывает узел `<Presets>` в `settings.xml`.
+- **`LoadAll()`**: Читает список `PresetModel` (элементы `<Preset>`). Если файла нет, возвращает пресет по умолчанию (торцовка: 10/10, ширина реза: 4, алгоритм: FFD). Элемент `<Algorithm>` опционален — старые xml без него читаются как `FFD` (обратная совместимость через `Enum.TryParse`).
+- **`SaveAll(List<PresetModel> presets)`**: Перезаписывает узел `<Presets>` в `settings.xml`. Сохраняет `<Algorithm>` как int (0=FFD, 1=PatternEnumeration, 2=PatternEnumerationStrict).
 - **`LoadDefaultPresetName()`** / **`SaveDefaultPresetName(string presetName)`**: Управление именем пресета, выбранного по умолчанию.
 
 ### Работа с длинами хлыстов
@@ -27,7 +27,13 @@
 ### Настройки UI
 - **`LoadLeftPanelWidth()`** / **`SaveLeftPanelWidth(double width)`**: Сохраняет ширину разделителя (`GridSplitter`) главного окна (по умолчанию 450).
 - **`LoadWindowSettings()`** / **`SaveWindowSettings(WindowSettings settings)`**: Сохранение координат (`Left`, `Top`), размеров (`Width`, `Height`) и состояния окна (`WindowState`) для восстановления окна при следующем запуске. Вложенный класс `WindowSettings` используется как контейнер этих данных.
+- **`LoadPresetDialogSize()`** / **`SavePresetDialogSize(double width, double height)`**: Сохранение размера окна редактирования пресета (элемент `<PresetDialog>`, по умолчанию 350×330).
 - **`LoadHiddenColumns(string filePath)`** / **`SaveHiddenColumns(string filePath, List<string> hiddenColumns)`**: Сохранение/загрузка списка скрытых столбцов таблицы предпросмотра. Состояние хранится по пути открытого файла (элементы `<HiddenColumns Path="...">` → `<Column>`), восстанавливается при повторном открытии того же файла.
+
+### История поля «Объект»
+- **`MaxRecentObjects`** (const): максимальное количество сохраняемых в истории имён раскроев — **10**.
+- **`LoadRecentObjects()`**: Читает историю последних значений поля «Объект» (элементы `<RecentObjects>` → `<Object>`), исключая пустые.
+- **`SaveRecentObjects(List<string> objects)`**: Перезаписывает узел `<RecentObjects>` в `settings.xml`. Обрезка списка до `MaxRecentObjects` выполняется в вызывающем коде (`DataSettingsControl.AddRecentObject`).
 
 ## Особенности реализации
 - При каждом сохранении (`Save*`) файл `settings.xml` загружается целиком (`XDocument.Load`), нужный узел удаляется и создается заново с новыми данными, затем файл сохраняется.

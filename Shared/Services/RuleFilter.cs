@@ -83,12 +83,12 @@ public static class
         return dt;
     }
 
-    public static List<string> Distinct(string dbPath, string sqlColumn)
+    public static List<string> Distinct(string dbPath, string sqlColumn, string tableName = "data")
     {
         using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = $"SELECT DISTINCT {sqlColumn} FROM data WHERE {sqlColumn} IS NOT NULL ORDER BY {sqlColumn}";
+        cmd.CommandText = $"SELECT DISTINCT {sqlColumn} FROM {tableName} WHERE {sqlColumn} IS NOT NULL ORDER BY {sqlColumn}";
         var result = new List<string>();
         using var rdr = cmd.ExecuteReader();
         while (rdr.Read())
@@ -96,12 +96,12 @@ public static class
         return result;
     }
 
-    public static int RowCount(string dbPath)
+    public static int RowCount(string dbPath, string tableName = "data")
     {
         using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
         conn.Open();
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "SELECT COUNT(*) FROM data";
+        cmd.CommandText = $"SELECT COUNT(*) FROM {tableName}";
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
@@ -134,10 +134,38 @@ public static class
             if (TryInt(rule.RackEnd,    out int rMax)) { var p = $"@c{pi++}"; conds.Add($"rack <= {p}"); parms.Add(new SqliteParameter(p, rMax)); }
 
             var placements = SplitSlash(rule.Placements);
-            if (placements.Count > 0) conds.Add(InClause(parms, "placement", placements, ref pi));
 
-            var sets = SplitSlash(rule.Sets);
-            if (sets.Count > 0) conds.Add(InClause(parms, "set_name", sets, ref pi));
+            // ponytail: тип размещения (Стойка/Ригель) — глобальный AND-фильтр колонки placement.
+            // Пересечение с Placements: "Стойка" исключает "Ригель". Пусто = без фильтра.
+            var placementTypes = SplitSlash(rule.PlacementType);
+
+            var setMap = ParseSetPlacements(rule.SetPlacementTypes);
+            if (setMap.Count > 0)
+            {
+                // Пер-сетовый фильтр из пресета: каждый набор — свой placement.
+                // Итог = пересечение глобального фильтра (Placements/PlacementType) с типами набора:
+                // (set_name = A AND placement IN (типы A)) OR (set_name = B AND ...) AND placement IN (глобальные).
+                var perSetParts = new List<string>();
+                foreach (var (setName, types) in setMap)
+                {
+                    var c = new List<string>();
+                    var sp = $"@c{pi++}";
+                    c.Add($"set_name = {sp}");
+                    parms.Add(new SqliteParameter(sp, setName));
+                    if (types.Count > 0) c.Add(InClause(parms, "placement", types, ref pi));
+                    perSetParts.Add($"({string.Join(" AND ", c)})");
+                }
+                conds.Add($"({string.Join(" OR ", perSetParts)})");
+                if (placements.Count > 0) conds.Add(InClause(parms, "placement", placements, ref pi));
+                if (placementTypes.Count > 0) conds.Add(InClause(parms, "placement", placementTypes, ref pi));
+            }
+            else
+            {
+                if (placements.Count > 0) conds.Add(InClause(parms, "placement", placements, ref pi));
+                if (placementTypes.Count > 0) conds.Add(InClause(parms, "placement", placementTypes, ref pi));
+                var sets = SplitSlash(rule.Sets);
+                if (sets.Count > 0) conds.Add(InClause(parms, "set_name", sets, ref pi));
+            }
 
             whereParts.Add(conds.Count > 0 ? $"({string.Join(" AND ", conds)})" : "1=1");
         }
@@ -170,6 +198,23 @@ public static class
             ? new()
             : value.Split('/', StringSplitOptions.RemoveEmptyEntries)
                    .Select(s => s.Trim()).Where(s => s.Length > 0).ToList();
+
+    // ponytail: "Набор:Типы" через "|", типы внутри — "/". Формат SetConfig.SetPlacementTypesJoined.
+    // ceiling: имена наборов с "|"/":"/"/" сломают парсинг (как и "/" в Sets).
+    private static List<(string SetName, List<string> Types)> ParseSetPlacements(string value)
+    {
+        var result = new List<(string, List<string>)>();
+        if (string.IsNullOrWhiteSpace(value)) return result;
+        foreach (var entry in value.Split('|', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var idx = entry.IndexOf(':');
+            if (idx <= 0) continue;
+            var setName = entry[..idx].Trim();
+            if (setName.Length == 0) continue;
+            result.Add((setName, SplitSlash(entry[(idx + 1)..])));
+        }
+        return result;
+    }
 
     private static bool TryInt(string s, out int v)
         => int.TryParse(s?.Trim(), NumberStyles.Any, CultureInfo.InvariantCulture, out v);

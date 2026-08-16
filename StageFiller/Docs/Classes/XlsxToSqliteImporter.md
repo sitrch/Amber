@@ -49,7 +49,7 @@ PRAGMA: `journal_mode = WAL`, `synchronous = NORMAL`.
 | `Import(string xlsxPath, string sheetName, IProgress<int>, CancellationToken)` | Импорт листа, путь к .db |
 | `CleanupDb(string dbPath)` | Удаление .db + WAL/SHM файлов |
 | `NeedsDataView(string dbPath)` | Есть ли объект `data` в внешней БД |
-| `EnsureDataView(string dbPath, defs, sourceTable, bool recreate)` | CREATE VIEW `data` над исходной таблицей; `recreate=true` — заменить существующий `data` (чужой view / старую конвертацию), исходная таблица не трогается |
+| `EnsureDataView(string dbPath, defs, sourceTable, bool recreate)` | CREATE VIEW `data` над исходной таблицей; `recreate=true` — заменить существующий `data` (чужой view / старую конвертацию), исходная таблица не трогается. Текстовые колонки (TEXT из defs или объявленные TEXT в источнике) тримятся через `TRIM()` прямо в view — ведущие/хвостовые пробелы внешней .sqlite не рождают дубликаты ключей и не теряют строки в фильтрах; числовые колонки не трогаются |
 | `HasRequiredColumns(string dbPath, defs)` | Есть ли в `data` все обязательные колонки (`SqlName` из defs, `Required`) |
 | `DataColumns(string dbPath)` | Реальные колонки представления/таблицы `data` |
 

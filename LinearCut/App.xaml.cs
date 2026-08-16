@@ -1,4 +1,6 @@
 ﻿using System.Windows;
+using Amber.Shared.UI;
+using LinearCut.Services;
 
 namespace LinearCut
 {
@@ -7,6 +9,12 @@ namespace LinearCut
         protected override void OnStartup(StartupEventArgs e)
         {
             base.OnStartup(e);
+            PresetsWindow.SaveSize = CutSettingsProvider.SavePresetDialogSize;
+            PresetsWindow.LoadSize = () =>
+            {
+                var s = CutSettingsProvider.LoadPresetDialogSize();
+                return (s.Width, s.Height);
+            };
             MainWindow mainWindow = new MainWindow();
             mainWindow.Show();
         }

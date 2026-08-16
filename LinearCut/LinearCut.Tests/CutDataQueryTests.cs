@@ -131,20 +131,20 @@ public class CutDataQueryTests
     public void DuplicateDisplayHeaders_AreDeduplicated_NoCrash()
     {
         // Регрессия: SELECT возвращает два столбца с одинаковым display-заголовком
-        // (переопределение роли в «Всего» + колонка источника «Всего») → раньше падал
-        // System.Data.DuplicateNameException. Теперь второй столбец переименовывается.
+        // (переопределение роли в «Всего» + колонка источника «Всего»). Проходная колонка
+        // источника исключается — остаётся только def-колонка с переопределённым заголовком.
         var dbPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"dup_{Guid.NewGuid():N}.sqlite");
         using (var conn = new SqliteConnection($"Data Source={dbPath}"))
         {
             conn.Open();
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = "CREATE TABLE data (article TEXT, length REAL, \"Всего\" REAL, qty REAL)";
+                cmd.CommandText = "CREATE TABLE data_cut (article TEXT, length REAL, \"Всего\" REAL, qty REAL)";
                 cmd.ExecuteNonQuery();
             }
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = "INSERT INTO data VALUES ('ART-1', 1000, 200, 2)";
+                cmd.CommandText = "INSERT INTO data_cut VALUES ('ART-1', 1000, 200, 2)";
                 cmd.ExecuteNonQuery();
             }
         }
@@ -156,9 +156,8 @@ public class CutDataQueryTests
             var dt = CutDataQuery.ExecuteWithoutRules(dbPath, overrides, included);
 
             var cols = dt.Columns.Cast<DataColumn>().Select(c => c.ColumnName).ToList();
-            Assert.Equal(new[] { "Артикул", "Всего", "Всего1" }, cols);
+            Assert.Equal(new[] { "Артикул", "Всего" }, cols);
             Assert.Equal(1000.0, (double)dt.Rows[0]["Всего"]);
-            Assert.Equal(200.0, (double)dt.Rows[0]["Всего1"]);
         }
         finally
         {
@@ -391,8 +390,8 @@ public class CutDataQueryTests
                 tableName: LinearCutColumns.ViewName);
             try
             {
-                Assert.Equal(new[] { "A1" }, RuleFilter.Distinct(db, "plane"));
-                Assert.Equal(1, RuleFilter.RowCount(db));
+                Assert.Equal(new[] { "A1" }, RuleFilter.Distinct(db, "plane", LinearCutColumns.ViewName));
+                Assert.Equal(1, RuleFilter.RowCount(db, LinearCutColumns.ViewName));
             }
             finally
             {
@@ -428,8 +427,8 @@ public class CutDataQueryTests
     public void SourceHasColumn_FindsGroupColumn()
     {
         using var db = new GroupDb();
-        Assert.True(XlsxToSqliteImporter.SourceHasColumn(db.Path, "data", "Группа"));
-        Assert.False(XlsxToSqliteImporter.SourceHasColumn(db.Path, "data", "НетТакой"));
+        Assert.True(XlsxToSqliteImporter.SourceHasColumn(db.Path, "data_cut", "Группа"));
+        Assert.False(XlsxToSqliteImporter.SourceHasColumn(db.Path, "data_cut", "НетТакой"));
         Assert.False(XlsxToSqliteImporter.SourceHasColumn(db.Path, "Спецификации", "Группа"));
     }
 
@@ -505,7 +504,7 @@ public class CutDataQueryTests
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = """
-                    CREATE TABLE data (
+                    CREATE TABLE data_cut (
                         plane TEXT, floor INTEGER, rack INTEGER,
                         placement TEXT, set_name TEXT,
                         article TEXT, name TEXT,
@@ -519,7 +518,7 @@ public class CutDataQueryTests
             foreach (var r in rows)
             {
                 using var cmd = conn.CreateCommand();
-                cmd.CommandText = "INSERT INTO data VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,@p12,@p13)";
+                cmd.CommandText = "INSERT INTO data_cut VALUES (@p0,@p1,@p2,@p3,@p4,@p5,@p6,@p7,@p8,@p9,@p10,@p11,@p12,@p13)";
                 cmd.Parameters.AddWithValue("@p0", r.Plane);
                 cmd.Parameters.AddWithValue("@p1", r.Floor);
                 cmd.Parameters.AddWithValue("@p2", r.Rack);
@@ -554,13 +553,13 @@ public class CutDataQueryTests
             conn.Open();
             using (var cmd = conn.CreateCommand())
             {
-                cmd.CommandText = "CREATE TABLE data (plane TEXT, article TEXT, name TEXT, length REAL, qty REAL, \"Группа\" TEXT)";
+                cmd.CommandText = "CREATE TABLE data_cut (plane TEXT, article TEXT, name TEXT, length REAL, qty REAL, \"Группа\" TEXT)";
                 cmd.ExecuteNonQuery();
             }
             using (var cmd = conn.CreateCommand())
             {
                 cmd.CommandText = """
-                    INSERT INTO data VALUES ('A1','ART-1','Н1',1000,2,'Раскрой'),
+                    INSERT INTO data_cut VALUES ('A1','ART-1','Н1',1000,2,'Раскрой'),
                                             ('A1','ART-2','Н2',2000,4,'Фурнитура'),
                                             ('B2','ART-3','Н3',3000,6,NULL)
                     """;

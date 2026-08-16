@@ -48,6 +48,7 @@
   2. `ManualParts` у хлыстов ручного раскроя заполнен.
   3. Статистика ручного результата не нулевая.
   Возвращает список ошибок; при наличии — показывается `MessageBox`.
+- **`VerifyGroupsAgainstSource(groups, source, valueColumnName, qtyColumnName)`**: Сверяет Σ qty всех групп с каноническим источником (`DataStoreService.ProcessedDataTable`, только строки с непустым `_ArticleKey_`). Закрывает слепое пятно `VerifyOptimization`: тот самоссылочен (вход — сами группы), поэтому при «удвоении» разбиения (каждая группа несёт объединение артикулов из-за неточного `DataView.RowFilter` при хвостовых пробелах в ключе) суммы сходятся. Вызывается из MainWindow после оптимизации; при расхождении — `MessageBox` с подсказкой проверить артикулы.
 
 ### Вспомогательные методы
 - **`BuildManualCutBars`**: Преобразует `ManualCutRow` в список хлыстов с остатками.
@@ -59,4 +60,25 @@
 - Класс активно использует `DBNull.Value` и безопасный парсинг для работы с неидеальными данными (пустые строки в Excel).
 - Ручной раскрой жестко ограничен 4-мя колонками (`Size1`..`Size4`). Это "наследие", которое можно масштабировать при необходимости.
 - **Перемещение хлыстов ручного раскроя:** Вместо «голых остатков» в оптимизатор передаются `PreFilledBar` — целые хлысты ручного раскроя с уже размещёнными деталями и свободным местом (`FreeSpace`). После оптимизации хлысты с `CutBarDetailed.IsFromManualCut=true` извлекаются из автоматического результата и переносятся в результат ручного раскроя. При этом оригинальный ручной хлыст **заменяется** улучшенной версией (ручные детали + автоматически размещённые), а не добавляется отдельной строкой — это предотвращает дублирование хлыстов в таблице результатов.
+
+## Асинхронная версия и диспетчер алгоритмов
+
+### `OptimizeAllGroupsAsync(...)`
+Полная асинхронная версия `OptimizeAllGroups`. Сигнатура:
+```csharp
+Task<List<OptimizationResult>> OptimizeAllGroupsAsync(
+    IEnumerable<GroupData> groups,
+    IEnumerable<StockLengthModel> stocks,
+    IReadOnlyList<ManualCutRow> manualCuts,
+    PresetModel preset,
+    IProgress<OptimizationProgress> progress = null,
+    CancellationToken ct = default)
+```
+- Синхронный `OptimizeAllGroups(...)` теперь делегирует сюда через `.GetAwaiter().GetResult()` — единственная реализация.
+- Прогресс и токен отмены пробрасываются в `CutOptimizer.OptimizeDispatch(...)`.
+- Внутри вызов заменён с `CutOptimizer.Optimize(...)` на `CutOptimizer.OptimizeDispatch(preset.Algorithm, ...)` — выбор FFD/PatternEnum/Strict определяется пресетом.
+
+### Алгоритм в пресете
+`PresetModel.Algorithm` (тип `CutAlgorithm`, по умолчанию `FFD`) определяет, какой алгоритм запустится. Старые `settings.xml` без элемента `<Algorithm>` читаются как `FFD` — обратная совместимость сохраняется.
+
 

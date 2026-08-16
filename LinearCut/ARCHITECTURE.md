@@ -39,6 +39,7 @@
 - **ExportControl.xaml.cs**: Экспорт и импорт данных (Excel, CSV) и управление буфером обмена.
 - **ManualCutControl.xaml.cs**: Экран ручного раскроя (связан с `ManualCutViewModel`).
 - **ResultsControl.xaml.cs**: Отображение результатов оптимизации и статистики.
+- **RuleSetControl.xaml.cs**: Таблица наборов правил фильтрации (открытие/сохранение .json, CRUD наборов, пресеты, режим «Несколько», сворачивание ветвей). Вся механика грида (drag&drop строк/ветвей, автопрокрутка у краёв, подавление прокрутки при клике, горизонтальный align-left, выделение ветвей, hover-expand) и доменная логика порядка групп вынесены в общие классы `Shared/UI/RuleSetsGridBehavior` и `Shared/Services/RuleSetGrouping` (проект Shared), чтобы не дублировать код со StageFiller.
 - **Docs:** `Docs/Classes/Controls/...`
 
 ### 5. Converters (Конвертеры данных для UI)
@@ -46,6 +47,12 @@
 - **BoolToColorConverter.cs**: Конвертирует `bool` в `Brush` (используется для подсветки строк).
 - **HeightValueColorConverter.cs**: Конвертирует свойства высоты профилей в цвета фона для визуальной индикации.
 - **Docs:** `Docs/Classes/Converters/...`
+
+### 6. Общий код (проект Shared)
+Переиспользуемые между LinearCut и StageFiller модули живут в проекте `Shared` (`Amber.Shared.*`):
+- `Amber.Shared.UI.RuleSetsGridBehavior` — механика таблицы наборов правил (drag&drop, автопрокрутка, клик-скролл, align-left, выделение ветвей).
+- `Amber.Shared.Services.RuleSetGrouping` — порядок групп, мутации `AssignGroup`/`MoveGroups`/`MoveItems`/`ReparentGroup`, path-хелперы.
+- `Amber.Shared.Models.RuleSet`/`Rule`, `Amber.Shared.Services.RuleFilter`/`RuleSetStore`/`SetConfigStore` — модели и фильтрация.
 
 ## Взаимодействие модулей (Flow)
 1. **Загрузка/Ввод данных**: Пользователь взаимодействует с `ExportControl` для загрузки данных или вводит их вручную через `ArticleSettingsControl` и `DataSettingsControl`.

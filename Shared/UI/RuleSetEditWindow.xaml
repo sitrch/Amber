@@ -20,11 +20,15 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <TextBlock Grid.Row="0" Grid.Column="0" Text="Название:" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,8,4"/>
-            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding EditName}" Height="24" Margin="0,0,0,4"/>
+            <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding EditName, UpdateSourceTrigger=PropertyChanged}" Height="24" Margin="0,0,0,4"/>
             <TextBlock Grid.Row="1" Grid.Column="0" Text="Описание:" VerticalAlignment="Top" Margin="0,0,8,4"/>
-            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding EditDescription}" Height="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,0,0,4"/>
+            <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding EditDescription, UpdateSourceTrigger=PropertyChanged}" Height="48" AcceptsReturn="True" TextWrapping="Wrap" Margin="0,0,0,4"/>
+            <TextBlock Grid.Row="2" Grid.Column="0" Text="Набор:" FontWeight="Bold" VerticalAlignment="Top" Margin="0,0,8,0"/>
+            <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding EditAutoName}" TextWrapping="Wrap"
+                       Foreground="#666" VerticalAlignment="Top"/>
         </Grid>
 
         <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,4">
@@ -104,12 +108,13 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn Header="Наборы" Width="150">
+                <DataGridTemplateColumn Header="Наборы" Width="170">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <Button Content="{Binding Sets}" Click="OnSetsButtonClick"
-                                    BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Left"
-                                    MinWidth="120" Padding="2"/>
+                            <ComboBox ItemsSource="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=PresetNames}"
+                                      DataContextChanged="OnSetsComboDataContextChanged"
+                                      SelectionChanged="OnSetsComboSelectionChanged"
+                                      BorderThickness="0"/>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
@@ -118,6 +123,7 @@
 
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,8,0,0">
             <Button Content="Сохранить" Click="OnSaveClick" Width="100" Margin="0,0,8,0" IsDefault="True"/>
+            <Button Content="Пресеты" Click="OnPresetsClick" Width="100" Margin="0,0,8,0"/>
             <Button Content="Отмена" Width="100" IsCancel="True"/>
         </StackPanel>
 
@@ -133,22 +139,6 @@
                         </ItemsControl.ItemTemplate>
                     </ItemsControl>
                     <Button Content="OK" Click="OnPlacementOkClick" Width="60" HorizontalAlignment="Right"/>
-                </StackPanel>
-            </Border>
-        </Popup>
-
-        <Popup x:Name="SetsPopup" StaysOpen="False" Placement="Mouse" Grid.RowSpan="4">
-            <Border Background="White" BorderBrush="#999" BorderThickness="1" Padding="6">
-                <StackPanel>
-                    <TextBlock Text="Наборы" FontWeight="Bold" Margin="0,0,0,4"/>
-                    <ItemsControl x:Name="SetsList" MaxHeight="250" Margin="0,0,0,4">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <CheckBox Content="{Binding Value}" IsChecked="{Binding IsChecked, Mode=TwoWay}" Margin="2"/>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <Button Content="OK" Click="OnSetsOkClick" Width="60" HorizontalAlignment="Right"/>
                 </StackPanel>
             </Border>
         </Popup>

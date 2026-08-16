@@ -80,13 +80,20 @@ public static class LinearCutColumns
         else
         {
             var byName = Definitions.ToDictionary(d => d.SqlName, StringComparer.Ordinal);
+            // ponytail: заголовки, которые дают def-колонки после переопределения ролей.
+            // Колонка-проходняк источника с таким же именем — дубль заголовка (напр. роль
+            // «Количество» на столбце «Всего») → исключаем её, оставляя def-колонку.
+            var defHeaders = new HashSet<string>(
+                includedSql.Where(c => byName.ContainsKey(c))
+                           .Select(c => HeaderFor(byName[c], headerOverrides)),
+                StringComparer.Ordinal);
             cols = includedSql.Select(c =>
             {
                 var q = c.Replace("\"", "\"\"");
-                return byName.TryGetValue(c, out var d)
-                    ? $"{d.SqlName} AS \"{HeaderFor(d, headerOverrides).Replace("\"", "\"\"")}\""
-                    : $"\"{q}\" AS \"{q}\"";
-            });
+                if (byName.TryGetValue(c, out var d))
+                    return $"{d.SqlName} AS \"{HeaderFor(d, headerOverrides).Replace("\"", "\"\"")}\"";
+                return defHeaders.Contains(c) ? null : $"\"{q}\" AS \"{q}\"";
+            }).Where(s => s != null);
         }
         return "SELECT " + string.Join(", ", cols);
     }

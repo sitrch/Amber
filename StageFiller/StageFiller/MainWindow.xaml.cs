@@ -7,7 +7,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Data;
 using Microsoft.Win32;
 using Amber.Shared.Models;
 using Amber.Shared.Services;
@@ -20,10 +19,9 @@ public partial class MainWindow : Window
     private readonly MainViewModel _vm;
     private ResultWindow _resultWindow;
 
-    private readonly HashSet<string> _selectedGroups = new();
-    private readonly Dictionary<string, Border> _groupHeaderBorders = new();
-    private static readonly Brush SelectedGroupBrush = new SolidColorBrush(Color.FromRgb(0xCA, 0xE5, 0xFF));
-    private static readonly Brush MultiOnBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0x28, 0x28));
+    // ponytail: вся механика таблицы наборов (drag&drop, автопрокрутка, подавление клик-скролла,
+    // align-left, выделение ветвей, hover-expand) — в общем RuleSetsGridBehavior (Shared).
+    private readonly RuleSetsGridBehavior _behavior;
 
     public MainWindow()
     {
@@ -31,7 +29,14 @@ public partial class MainWindow : Window
         _vm = new MainViewModel();
         DataContext = _vm;
         RestoreLayout();
-        RuleSetsGrid.SelectionChanged += OnRuleSetsSelectionChanged;
+
+        _behavior = new RuleSetsGridBehavior(RuleSetsGrid)
+        {
+            AllGroups = () => _vm.RuleSets.Select(rs => rs.Group ?? "").Distinct().ToList(),
+            AssignGroup = _vm.AssignGroup,
+            ReparentGroup = _vm.ReparentGroup,
+        };
+        _behavior.Attach(this);
     }
 
     private void ColumnSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
@@ -91,23 +96,23 @@ public partial class MainWindow : Window
 
     private void OnSaveRulesClick(object sender, RoutedEventArgs e) => SaveRules();
 
+    private void OnPresetsClick(object sender, RoutedEventArgs e)
+    {
+        var src = _vm.GetDropdownSources();
+        var win = new PresetsWindow(src.Sets, null, SetConfigStore.DefaultPath) { Owner = this };
+        win.ShowDialog();
+    }
+
     private void SaveRules()
     {
-        if (_vm.HasRulesFilePath)
+        if (!_vm.HasRulesFilePath)
         {
-            _vm.SaveRules();
+            MessageBox.Show(
+                "Сначала откройте файл правил (кнопка «Открыть правила…»).\nБез открытого файла сохранение запрещено.",
+                "Нет файла правил", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
-        else
-        {
-            var dir = LayoutStore.GetString("RulesDir", "");
-            var dlg = new SaveFileDialog { Filter = "JSON|*.json", FileName = "rulesets.json", InitialDirectory = dir };
-            if (dlg.ShowDialog() == true)
-            {
-                _vm.SaveRulesAs(dlg.FileName);
-                LayoutStore.SetString("RulesDir", Path.GetDirectoryName(dlg.FileName));
-                LayoutStore.Save();
-            }
-        }
+        _vm.SaveRules();
     }
 
     private void OnAddRuleSetClick(object sender, RoutedEventArgs e) => AddNewRuleSet();
@@ -188,20 +193,13 @@ public partial class MainWindow : Window
     private void OnRuleSetsPreviewRightMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject source) return;
-        var row = FindAncestor<DataGridRow>(source);
+        var row = RuleSetsGridBehavior.FindAncestor<DataGridRow>(source);
         if (row?.Item is not RuleSet rs) return;
         if (RuleSetsGrid.SelectedItems.Contains(rs)) return;
         if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
             return;
         RuleSetsGrid.SelectedItems.Clear();
         RuleSetsGrid.SelectedItem = rs;
-    }
-
-    private static T FindAncestor<T>(DependencyObject d) where T : DependencyObject
-    {
-        while (d != null && d is not T)
-            d = VisualTreeHelper.GetParent(d);
-        return d as T;
     }
 
     private void OnContextCreate(object sender, RoutedEventArgs e) => AddNewRuleSet();
@@ -221,8 +219,8 @@ public partial class MainWindow : Window
 
     private void OnMoveUpClick(object sender, RoutedEventArgs e)
     {
-        if (_selectedGroups.Count > 0)
-            _vm.MoveGroups(_selectedGroups.ToList(), -1);
+        if (_behavior.SelectedGroupsCount > 0)
+            _vm.MoveGroups(_behavior.SelectedGroups.ToList(), -1);
         else
         {
             var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
@@ -233,8 +231,8 @@ public partial class MainWindow : Window
 
     private void OnMoveDownClick(object sender, RoutedEventArgs e)
     {
-        if (_selectedGroups.Count > 0)
-            _vm.MoveGroups(_selectedGroups.ToList(), 1);
+        if (_behavior.SelectedGroupsCount > 0)
+            _vm.MoveGroups(_behavior.SelectedGroups.ToList(), 1);
         else
         {
             var selected = RuleSetsGrid.SelectedItems.Cast<RuleSet>().ToList();
@@ -243,92 +241,45 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnGroupHeaderBorderLoaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Border border) return;
-        var exp = FindAncestor<Expander>(border);
-        if (exp?.DataContext is not CollectionViewGroup cvg) return;
-        var name = cvg.Name as string ?? "";
-        _groupHeaderBorders[name] = border;
-        border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
-        border.Unloaded += OnGroupHeaderBorderUnloaded;
-    }
+    // --- форварды XAML-хендлеров в общий RuleSetsGridBehavior ---
 
-    private void OnGroupHeaderBorderUnloaded(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Border border) return;
-        var exp = FindAncestor<Expander>(border);
-        if (exp?.DataContext is CollectionViewGroup cvg)
-            _groupHeaderBorders.Remove(cvg.Name as string ?? "");
-        border.Unloaded -= OnGroupHeaderBorderUnloaded;
-    }
+    private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e) => _behavior.OnGroupHeaderClick(sender, e);
+    private void OnGroupHeaderMouseMove(object sender, MouseEventArgs e) => _behavior.OnGroupHeaderMouseMove(sender, e);
+    private void OnGroupHeaderDragEnter(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragEnter(sender, e);
+    private void OnGroupHeaderDragOver(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragOver(sender, e);
+    private void OnGroupHeaderDragLeave(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDragLeave(sender, e);
+    private void OnGroupHeaderDrop(object sender, DragEventArgs e) => _behavior.OnGroupHeaderDrop(sender, e);
+    private void OnGroupHeaderBorderLoaded(object sender, RoutedEventArgs e) => _behavior.OnGroupHeaderBorderLoaded(sender, e);
+    private void OnRuleSetsGridPreviewLeftDown(object sender, MouseButtonEventArgs e) => _behavior.OnRuleSetsGridPreviewLeftDown(sender, e);
+    private void OnRuleSetsGridMouseMove(object sender, MouseEventArgs e) => _behavior.OnRuleSetsGridMouseMove(sender, e);
 
-    private void OnGroupHeaderClick(object sender, MouseButtonEventArgs e)
-    {
-        if (sender is not Border border) return;
-        var exp = FindAncestor<Expander>(border);
-        if (exp?.DataContext is not CollectionViewGroup cvg) return;
-        var name = cvg.Name as string ?? "";
-
-        e.Handled = true;
-
-        RuleSetsGrid.SelectedItems.Clear();
-
-        if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
-        {
-            if (!_selectedGroups.Remove(name))
-                _selectedGroups.Add(name);
-        }
-        else
-        {
-            _selectedGroups.Clear();
-            _selectedGroups.Add(name);
-        }
-
-        UpdateGroupVisuals();
-    }
-
-    private void OnRuleSetsSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (e.AddedItems.Count > 0 && _selectedGroups.Count > 0)
-        {
-            _selectedGroups.Clear();
-            UpdateGroupVisuals();
-        }
-    }
-
-    private void UpdateGroupVisuals()
-    {
-        foreach (var (name, border) in _groupHeaderBorders)
-            if (border != null)
-                border.Background = _selectedGroups.Contains(name) ? SelectedGroupBrush : Brushes.Transparent;
-    }
+    // --- сворачивание ветвей: персистентность в MainViewModel.CollapsedGroups ---
 
     private void OnGroupHeaderLoaded(object sender, RoutedEventArgs e)
     {
-        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        if (sender is Expander exp && !RuleSetsGridBehavior.IsSentinelGroup(exp))
         {
-            var name = cvg.Name as string ?? "";
-            exp.IsExpanded = !_vm.CollapsedGroups.Contains(name);
+            var path = RuleSetsGridBehavior.GetGroupPath(exp);
+            exp.IsExpanded = !_vm.CollapsedGroups.Contains(path);
         }
     }
 
     private void OnGroupExpanded(object sender, RoutedEventArgs e)
     {
-        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        if (sender is Expander exp && exp.IsLoaded && !RuleSetsGridBehavior.IsSentinelGroup(exp))
         {
-            var name = cvg.Name as string ?? "";
-            if (_vm.CollapsedGroups.Remove(name))
+            var path = RuleSetsGridBehavior.GetGroupPath(exp);
+            if (_vm.CollapsedGroups.Remove(path))
                 _vm.SaveCollapsedGroups();
         }
     }
 
     private void OnGroupCollapsed(object sender, RoutedEventArgs e)
     {
-        if (sender is Expander exp && exp.DataContext is CollectionViewGroup cvg)
+        if (sender is Expander exp && exp.IsLoaded && !RuleSetsGridBehavior.IsSentinelGroup(exp))
         {
-            var name = cvg.Name as string ?? "";
-            if (_vm.CollapsedGroups.Add(name))
+            var path = RuleSetsGridBehavior.GetGroupPath(exp);
+            if (_vm.CollapsedGroups.Add(path))
                 _vm.SaveCollapsedGroups();
         }
     }
@@ -346,6 +297,8 @@ public partial class MainWindow : Window
         _vm.MultiSelectEnabled = !_vm.MultiSelectEnabled;
         UpdateMultiButton();
     }
+
+    private static readonly Brush MultiOnBrush = new SolidColorBrush(Color.FromRgb(0xC6, 0x28, 0x28));
 
     private void UpdateMultiButton()
     {
@@ -370,6 +323,13 @@ public partial class MainWindow : Window
                 MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        if (ShouldWarnNoRulesSelected(_vm.RuleSets)
+            && MessageBox.Show(
+                "Правила загружены, но не выбран ни один набор фильтров.\r\nБудет показан результат по всем данным.\r\nОтмена — вернуться и выбрать набор.",
+                "Фильтры не выбраны", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK)
+        {
+            return;
+        }
         if (_vm.EnabledRuleSetCount > 1)
         {
             MessageBox.Show($"Выбрано несколько наборов фильтров ({_vm.EnabledRuleSetCount} шт.).",
@@ -387,4 +347,8 @@ public partial class MainWindow : Window
             _resultWindow.Activate();
         }
     }
+
+    // Правила загружены, но ни один набор фильтров не включён — результат пойдёт по всем данным.
+    internal static bool ShouldWarnNoRulesSelected(System.Collections.Generic.IReadOnlyCollection<RuleSet> ruleSets)
+        => ruleSets.Count > 0 && !ruleSets.Any(rs => rs.IsEnabled);
 }

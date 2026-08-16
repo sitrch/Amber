@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
@@ -83,6 +84,9 @@ namespace LinearCut.Controls
         private string _rightAngleColumnName;
         private string _colorColumnName;
         private string _objectName;
+        private string _ruleSetName;
+        private string _ruleSetFormula;
+        private Dictionary<string, List<string>> _roleColumns;
 
         private Dictionary<string, System.Data.DataRow[]> _groupedData;
         private Dictionary<string, System.Collections.ObjectModel.ObservableCollection<ManualCutRow>> _manualCutsByArticle;
@@ -103,7 +107,8 @@ namespace LinearCut.Controls
         /// <param name="colorColumnName">Имя колонки с цветом артикула (опционально).</param>
         /// <param name="groupedData">Сгруппированные строки данных (из вкладки Группировка) для валидации (опционально).</param>
         /// <param name="manualCutsByArticle">Ручной раскрой по артикулам для учёта вычтенных деталей в валидации (опционально).</param>
-        public void LoadData(List<CuttingService.OptimizationResult> results, System.Data.DataTable originalData, List<string> keyColumnNames, string nameColumnName, string valColumnName, string qtyColumnName, string objectName = null, string leftAngleColumnName = null, string rightAngleColumnName = null, string colorColumnName = null, Dictionary<string, System.Data.DataRow[]> groupedData = null, double cutWidth = 4, Dictionary<string, System.Collections.ObjectModel.ObservableCollection<ManualCutRow>> manualCutsByArticle = null)
+        /// <param name="ruleSetFormula">Полная формула набора правил (FullName) для отображения в отчётах.</param>
+        public void LoadData(List<CuttingService.OptimizationResult> results, System.Data.DataTable originalData, List<string> keyColumnNames, string nameColumnName, string valColumnName, string qtyColumnName, string objectName = null, string leftAngleColumnName = null, string rightAngleColumnName = null, string colorColumnName = null, Dictionary<string, System.Data.DataRow[]> groupedData = null, double cutWidth = 4, Dictionary<string, System.Collections.ObjectModel.ObservableCollection<ManualCutRow>> manualCutsByArticle = null, string ruleSetName = null, Dictionary<string, List<string>> roleColumns = null, string ruleSetFormula = null)
         {
             _originalData = originalData;
             _keyColumnNames = keyColumnNames;
@@ -113,10 +118,14 @@ namespace LinearCut.Controls
             _leftAngleColumnName = leftAngleColumnName;
             _rightAngleColumnName = rightAngleColumnName;
             _colorColumnName = colorColumnName;
-            _objectName = objectName;
+            _objectName = ResolveObjectName(objectName, ruleSetName);
+            _ruleSetName = ruleSetName;
+            _ruleSetFormula = ruleSetFormula;
+            _roleColumns = roleColumns;
             _groupedData = groupedData;
             _manualCutsByArticle = manualCutsByArticle;
             _cutWidth = cutWidth;
+
             _exportData.Clear();
 
             if (results == null || results.Count == 0)
@@ -250,13 +259,13 @@ namespace LinearCut.Controls
             {
                 Filter = "Excel Files|*.xlsx",
                 Title = "Сохранить отчёт об использовании материалов",
-                InitialDirectory = LayoutStore.GetString("LinearCutExportDir", ""),
+                InitialDirectory = LayoutStore.GetString("LinearCutExportMaterialsDir", ""),
                 FileName = string.IsNullOrWhiteSpace(_objectName) ? $"{reportName}_{DateTime.Now:yyyyMMdd_HHmm}.xlsx" : $"{reportName}_{_objectName}_{DateTime.Now:yyyyMMdd_HHmm}.xlsx"
             };
 
             if (sfd.ShowDialog() == true)
             {
-                LayoutStore.SetString("LinearCutExportDir", Path.GetDirectoryName(sfd.FileName));
+                LayoutStore.SetString("LinearCutExportMaterialsDir", Path.GetDirectoryName(sfd.FileName));
                 LayoutStore.Save();
                 try
                 {
@@ -275,6 +284,13 @@ namespace LinearCut.Controls
                         {
                             summarySheet.Cell(summaryRow, 1).Value = $"Объект: {_objectName}";
                             summarySheet.Range(summaryRow, 1, summaryRow, 7).Merge().Style.Font.Bold = true;
+                            summaryRow++;
+                        }
+                        if (!string.IsNullOrEmpty(_ruleSetFormula))
+                        {
+                            summarySheet.Cell(summaryRow, 1).Value = _ruleSetFormula;
+                            summarySheet.Range(summaryRow, 1, summaryRow, 7).Merge().Style.Font.Bold = true;
+                            summarySheet.Range(summaryRow, 1, summaryRow, 7).Style.Alignment.WrapText = true;
                             summaryRow++;
                         }
                         summarySheet.Cell(summaryRow, 1).Value = $"Дата формирования: {DateTime.Now:dd.MM.yyyy HH:mm}";
@@ -375,6 +391,13 @@ namespace LinearCut.Controls
                             detailSheet.Range(detailRow, 1, detailRow, 4).Merge().Style.Font.Bold = true;
                             detailRow++;
                         }
+                            if (!string.IsNullOrEmpty(_ruleSetFormula))
+                        {
+                            detailSheet.Cell(detailRow, 1).Value = _ruleSetFormula;
+                            detailSheet.Range(detailRow, 1, detailRow, 4).Merge().Style.Font.Bold = true;
+                            detailSheet.Range(detailRow, 1, detailRow, 4).Style.Alignment.WrapText = true;
+                            detailRow++;
+                        }
                         detailSheet.Cell(detailRow, 1).Value = $"Дата формирования: {DateTime.Now:dd.MM.yyyy HH:mm}";
                         detailSheet.Range(detailRow, 1, detailRow, 4).Merge().Style.Font.Bold = true;
                         detailRow++;
@@ -466,6 +489,247 @@ namespace LinearCut.Controls
             }
         }
 
+        // Роли столбцов и их заголовки в «Списке деталей» (см. ColumnRoleSelector).
+        private static readonly (string Role, string Header)[] DetailRoles =
+        {
+            ("IsKey", "Артикул"),
+            ("IsName", "Наименование"),
+            ("IsVal", "Длина"),
+            ("IsQty", "Количество"),
+            ("IsLeftAngle", "Левый угол"),
+            ("IsRightAngle", "Правый угол"),
+            ("IsColor", "Цвет"),
+        };
+
+        /// <summary>
+        /// Формирует таблицу «Список деталей»: только столбцы, которым назначена роль
+        /// при настройке соотнесённых столбцов; заголовки — имена ролей, а не родные имена.
+        /// </summary>
+        /// <param name="originalData">Исходная таблица данных.</param>
+        /// <param name="roleColumns">Сопоставление «роль → столбцы исходной таблицы».</param>
+        /// <param name="selectedKeys">Ключи выбранных артикулов.</param>
+        internal static System.Data.DataTable BuildDetailsTable(
+            System.Data.DataTable originalData,
+            Dictionary<string, List<string>> roleColumns,
+            HashSet<string> selectedKeys)
+        {
+            var result = new System.Data.DataTable();
+
+            var keyCols = ColumnsFor(roleColumns, "IsKey");
+            var lengthCol = ColumnsFor(roleColumns, "IsVal").FirstOrDefault();
+            string ArticleKey(System.Data.DataRow r) => DataHelper.GetArticleName(keyCols.Select(k => r[k]?.ToString()));
+
+            var rows = new List<System.Data.DataRow>();
+            foreach (System.Data.DataRow row in originalData.Rows)
+            {
+                if (selectedKeys.Contains(ArticleKey(row))) rows.Add(row);
+            }
+            // Сортировка по длине по возрастанию в пределах группы артикула (стабильная: порядок артикулов сохраняется).
+            if (lengthCol.Length > 0 && originalData.Columns.Contains(lengthCol))
+                rows = rows.OrderBy(ArticleKey).ThenBy(r => LengthValue(r[lengthCol])).ToList();
+            else
+                rows = rows.OrderBy(ArticleKey).ToList();
+
+            foreach (var (role, header) in DetailRoles)
+            {
+                var srcCols = ColumnsFor(roleColumns, role);
+                if (srcCols.Count == 0) continue;
+                if (role == "IsKey" || role == "IsName")
+                {
+                    result.Columns.Add(header, typeof(string));
+                    continue;
+                }
+                var src = srcCols[0];
+                if (!originalData.Columns.Contains(src)) continue;
+                // Столбец включается, только если среди выбранных строк есть непустые значения.
+                if (!rows.Any(r => r[src] != DBNull.Value && !string.IsNullOrWhiteSpace(r[src]?.ToString()))) continue;
+                // ponytail: длина/количество → число (Excel), остальные роли → текст
+                result.Columns.Add(header, role is "IsVal" or "IsQty" ? typeof(object) : typeof(string));
+            }
+
+            foreach (var row in rows)
+            {
+                var newRow = result.NewRow();
+                foreach (var (role, header) in DetailRoles)
+                {
+                    if (!result.Columns.Contains(header)) continue;
+                    var srcCols = ColumnsFor(roleColumns, role);
+                    if (srcCols.Count == 0) continue;
+                    if (role == "IsKey")
+                        newRow[header] = DataHelper.GetArticleName(srcCols.Select(k => row[k]?.ToString()));
+                    else if (role is "IsVal" or "IsQty")
+                        newRow[header] = row[srcCols[0]] == DBNull.Value ? System.Convert.DBNull : NumericValue(row[srcCols[0]]);
+                    else
+                        newRow[header] = row[srcCols[0]] == DBNull.Value ? System.Convert.DBNull : row[srcCols[0]].ToString();
+                }
+                result.Rows.Add(newRow);
+            }
+
+            return result;
+        }
+
+        private static List<string> ColumnsFor(Dictionary<string, List<string>> roleColumns, string role)
+        {
+            if (roleColumns == null || !roleColumns.TryGetValue(role, out var cols)) return new List<string>();
+            return cols?.Where(c => !string.IsNullOrWhiteSpace(c)).ToList() ?? new List<string>();
+        }
+
+        // ponytail: числовое значение длины для сортировки; нечисловое/пустое → в конец.
+        private static double LengthValue(object value)
+        {
+            try { return System.Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture); }
+            catch { return double.MaxValue; }
+        }
+
+        // ponytail: число → double для Excel-экспорта; нечисловое → текст (не ломаем колонку).
+        private static object NumericValue(object value)
+        {
+            if (value == null || value == System.Convert.DBNull) return System.Convert.DBNull;
+            if (value is double or float or int or long or short or byte or decimal) return System.Convert.ToDouble(value);
+            var s = value.ToString().Trim();
+            if (double.TryParse(s, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.CurrentCulture, out var d)
+                || double.TryParse(s, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out d))
+                return d;
+            return value.ToString();
+        }
+
+        /// <summary>
+        /// Формирует имя файла «Список деталей»: «Список деталей_&lt;набор правил&gt;_yyyy.MM.dd.xlsx».
+        /// При отсутствии набора правил используется название объекта; иначе только префикс и дата.
+        /// </summary>
+        internal static string BuildDetailsFileName(string ruleSetName, string objectName, DateTime when)
+        {
+            var name = SanitizeFileName(ruleSetName);
+            if (name.Length == 0) name = SanitizeFileName(objectName);
+            var stamp = when.ToString("yyyy.MM.dd");
+            return name.Length == 0
+                ? $"Список деталей_{stamp}.xlsx"
+                : $"Список деталей_{name}_{stamp}.xlsx";
+        }
+
+        private static string SanitizeFileName(string value)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char ch in (value ?? "").Trim())
+            {
+                if (ch is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*') continue;
+                sb.Append(ch);
+            }
+            return sb.ToString().Trim();
+        }
+
+        /// <summary>
+        /// Если поле «Объект» пусто, а выбран набор правил — используем имя набора правил.
+        /// </summary>
+        internal static string ResolveObjectName(string objectName, string ruleSetName)
+        {
+            if (string.IsNullOrWhiteSpace(objectName) && !string.IsNullOrWhiteSpace(ruleSetName))
+                return ruleSetName;
+            return objectName;
+        }
+
+        /// <summary>
+        /// Формирует строку с именем набора правил и полной формулой для отображения в отчётах.
+        /// </summary>
+        internal static string BuildRuleSetLine(string ruleSetName, string ruleSetFormula)
+        {
+            return string.IsNullOrEmpty(ruleSetFormula) ? null : ruleSetFormula;
+        }
+
+        /// <summary>
+        /// Обработчик нажатия кнопки "Список деталей".
+        /// Сохраняет список деталей выбранных артикулов в формате Excel (XLSX).
+        /// </summary>
+        private void BtnExportDetails_Click(object sender, RoutedEventArgs e)
+        {
+            var selectedRows = _exportData.Where(x => x.IsSelected).ToList();
+            if (selectedRows.Count == 0)
+            {
+                MessageBox.Show("Выберите хотя бы один артикул для сохранения.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (_originalData == null) return;
+
+            var selectedKeys = new HashSet<string>(
+                selectedRows.Select(r => r.ResultData.IsManualCut ? r.ResultData.OriginalGroupKey : r.ResultData.GroupKey)
+                            .Where(k => !string.IsNullOrEmpty(k)));
+
+            var details = BuildDetailsTable(_originalData, _roleColumns, selectedKeys);
+            if (details.Rows.Count == 0)
+            {
+                MessageBox.Show("Не найдено деталей для выбранных артикулов.", "Внимание", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            string reportName = "Список деталей";
+            var sfd = new Microsoft.Win32.SaveFileDialog
+            {
+                Filter = "Excel Files|*.xlsx",
+                Title = "Сохранить список деталей",
+                InitialDirectory = LayoutStore.GetString("LinearCutExportDetailsDir", ""),
+                FileName = BuildDetailsFileName(_ruleSetName, _objectName, DateTime.Now)
+            };
+
+            if (sfd.ShowDialog() == true)
+            {
+                LayoutStore.SetString("LinearCutExportDetailsDir", Path.GetDirectoryName(sfd.FileName));
+                LayoutStore.Save();
+                try
+                {
+                    using (var workbook = new ClosedXML.Excel.XLWorkbook())
+                    {
+                        var sheet = workbook.Worksheets.Add(reportName);
+                        int row = 1;
+
+                        if (!string.IsNullOrEmpty(_objectName))
+                        {
+                            sheet.Cell(row, 1).Value = $"Объект: {_objectName}";
+                            sheet.Range(row, 1, row, details.Columns.Count).Merge().Style.Font.Bold = true;
+                            row++;
+                        }
+                        if (!string.IsNullOrEmpty(_ruleSetFormula))
+                        {
+                            sheet.Cell(row, 1).Value = _ruleSetFormula;
+                            sheet.Range(row, 1, row, details.Columns.Count).Merge().Style.Font.Bold = true;
+                            sheet.Range(row, 1, row, details.Columns.Count).Style.Alignment.WrapText = true;
+                            row++;
+                        }
+                        sheet.Cell(row, 1).Value = $"Дата формирования: {DateTime.Now:dd.MM.yyyy HH:mm}";
+                        sheet.Range(row, 1, row, details.Columns.Count).Merge().Style.Font.Bold = true;
+                        row++;
+                        row++; // Пустая строка
+
+                        for (int c = 0; c < details.Columns.Count; c++)
+                            sheet.Cell(row, c + 1).Value = details.Columns[c].ColumnName;
+                        var headerRange = sheet.Range(row, 1, row, details.Columns.Count);
+                        headerRange.Style.Font.Bold = true;
+                        headerRange.Style.Fill.BackgroundColor = ClosedXML.Excel.XLColor.LightGray;
+                        row++;
+
+                        foreach (System.Data.DataRow dtRow in details.Rows)
+                        {
+                            for (int c = 0; c < details.Columns.Count; c++)
+                            {
+                                var v = dtRow[c];
+                                if (v != DBNull.Value && v != null)
+                                    sheet.Cell(row, c + 1).Value = v is double d ? d : v.ToString();
+                            }
+                            row++;
+                        }
+
+                        sheet.Columns().AdjustToContents();
+                        workbook.SaveAs(sfd.FileName);
+                    }
+
+                    ShowToast("Файл успешно сохранен!");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"Ошибка при сохранении файла: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
+        }
+
         /// <summary>
         /// Обработчик нажатия кнопки "Раскрой".
         /// Сохраняет раскрой в формате PDF.
@@ -489,13 +753,13 @@ namespace LinearCut.Controls
             {
                 Filter = "PDF Files|*.pdf",
                 Title = "Сохранить раскрой",
-                InitialDirectory = LayoutStore.GetString("LinearCutExportDir", ""),
+                InitialDirectory = LayoutStore.GetString("LinearCutExportCutDir", ""),
                 FileName = string.IsNullOrWhiteSpace(_objectName) ? $"{reportName}_{DateTime.Now:yyyyMMdd_HHmm}.pdf" : $"{reportName}_{_objectName}_{DateTime.Now:yyyyMMdd_HHmm}.pdf"
             };
 
             if (sfd.ShowDialog() == true)
             {
-                LayoutStore.SetString("LinearCutExportDir", Path.GetDirectoryName(sfd.FileName));
+                LayoutStore.SetString("LinearCutExportCutDir", Path.GetDirectoryName(sfd.FileName));
                 LayoutStore.Save();
                 try
                 {
@@ -531,6 +795,28 @@ namespace LinearCut.Controls
                 {
                     MessageBox.Show($"Ошибка при сохранении файла: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
                 }
+            }
+        }
+
+        private void BtnPreviewPdf_Click(object sender, RoutedEventArgs e)
+        {
+            var selectedRows = _exportData.Where(x => x.IsSelected).ToList();
+            if (selectedRows.Count == 0)
+            {
+                MessageBox.Show("Выберите хотя бы один артикул для предпросмотра.", "Предпросмотр", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            try
+            {
+                QuestPDF.Settings.License = LicenseType.Community;
+                string tempFile = Path.Combine(Path.GetTempPath(), $"LinearCut_preview_{DateTime.Now:HHmmss}.pdf");
+                ExportVisualPdf(tempFile, selectedRows, "Предпросмотр");
+                Process.Start(new ProcessStartInfo(tempFile) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Ошибка предпросмотра: {ex.Message}", "Ошибка", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -582,6 +868,10 @@ namespace LinearCut.Controls
                     if (!string.IsNullOrEmpty(_objectName))
                     {
                         column.Item().Text($"Объект: {_objectName}").FontSize(14).SemiBold();
+                    }
+                    if (!string.IsNullOrEmpty(_ruleSetFormula))
+                    {
+                        column.Item().Text(_ruleSetFormula);
                     }
                     column.Item().Text($"Дата формирования: {DateTime.Now:dd.MM.yyyy HH:mm}");
                 });
@@ -709,6 +999,18 @@ namespace LinearCut.Controls
             });
         }
 
+        internal static int SubtractManualParts(double length, int qty, List<double> manualPartsToSubtract)
+        {
+            int matched = 0;
+            while (matched < qty)
+            {
+                int idx = manualPartsToSubtract.FindIndex(mp => Math.Abs(mp - length) < 0.01);
+                if (idx >= 0) { manualPartsToSubtract.RemoveAt(idx); matched++; }
+                else break;
+            }
+            return qty - matched;
+        }
+
         private void ComposePartsListTable(QuestPDF.Infrastructure.IContainer container, ExportRowModel row)
         {
             var result = row.ResultData;
@@ -717,30 +1019,65 @@ namespace LinearCut.Controls
             string searchKey = result.IsManualCut ? result.OriginalGroupKey : result.GroupKey;
 
             var partsData = new List<dynamic>();
-            foreach (System.Data.DataRow dtRow in _originalData.Rows)
+            if (result.IsManualCut)
             {
-                var rowKey = _keyColumnNames != null && _keyColumnNames.Any() 
-                    ? DataHelper.GetArticleName(_keyColumnNames.Select(k => dtRow[k]?.ToString()))
-                    : "";
-                if (rowKey == searchKey)
+                foreach (var bar in result.DetailedBars)
                 {
-                    double length = 0;
-                    if (dtRow[_valColumnName] != DBNull.Value)
-                        length = Convert.ToDouble(dtRow[_valColumnName]);
-                    
-                    int qty = 0;
-                    if (dtRow[_qtyColumnName] != DBNull.Value)
-                        qty = Convert.ToInt32(dtRow[_qtyColumnName]);
+                    if (bar.ManualParts != null)
+                        foreach (var len in bar.ManualParts)
+                            partsData.Add(new { Length = len, LeftAngle = "90", RightAngle = "90", Qty = 1 });
+                    if (bar.Parts != null)
+                        foreach (var part in bar.Parts)
+                            partsData.Add(new { Length = part.Length - _cutWidth, LeftAngle = part.LeftAngle ?? "90", RightAngle = part.RightAngle ?? "90", Qty = 1 });
+                }
+            }
+            else
+            {
+                var manualPartsToSubtract = new List<double>();
+                if (_manualCutsByArticle != null && _manualCutsByArticle.TryGetValue(searchKey, out var articleManualCuts))
+                {
+                    foreach (var mr in articleManualCuts)
+                    {
+                        int mrCount = mr.Count > 0 ? mr.Count : 1;
+                        for (int i = 0; i < mrCount; i++)
+                        {
+                            if (double.TryParse(mr.Size1, out var s1) && s1 > 0) manualPartsToSubtract.Add(s1);
+                            if (double.TryParse(mr.Size2, out var s2) && s2 > 0) manualPartsToSubtract.Add(s2);
+                            if (double.TryParse(mr.Size3, out var s3) && s3 > 0) manualPartsToSubtract.Add(s3);
+                            if (double.TryParse(mr.Size4, out var s4) && s4 > 0) manualPartsToSubtract.Add(s4);
+                        }
+                    }
+                }
 
-                    string leftAngle = "90";
-                    if (!string.IsNullOrEmpty(_leftAngleColumnName) && dtRow[_leftAngleColumnName] != DBNull.Value)
-                        leftAngle = dtRow[_leftAngleColumnName].ToString();
+                foreach (System.Data.DataRow dtRow in _originalData.Rows)
+                {
+                    var rowKey = _keyColumnNames != null && _keyColumnNames.Any() 
+                        ? DataHelper.GetArticleName(_keyColumnNames.Select(k => dtRow[k]?.ToString()))
+                        : "";
+                    if (rowKey == searchKey)
+                    {
+                        double length = 0;
+                        if (dtRow[_valColumnName] != DBNull.Value)
+                            length = Convert.ToDouble(dtRow[_valColumnName]);
+                        
+                        int qty = 0;
+                        if (dtRow[_qtyColumnName] != DBNull.Value)
+                            qty = Convert.ToInt32(dtRow[_qtyColumnName]);
 
-                    string rightAngle = "90";
-                    if (!string.IsNullOrEmpty(_rightAngleColumnName) && dtRow[_rightAngleColumnName] != DBNull.Value)
-                        rightAngle = dtRow[_rightAngleColumnName].ToString();
+                        qty = SubtractManualParts(length, qty, manualPartsToSubtract);
 
-                    partsData.Add(new { Length = length, LeftAngle = leftAngle, RightAngle = rightAngle, Qty = qty });
+                        if (qty <= 0) continue;
+
+                        string leftAngle = "90";
+                        if (!string.IsNullOrEmpty(_leftAngleColumnName) && dtRow[_leftAngleColumnName] != DBNull.Value)
+                            leftAngle = dtRow[_leftAngleColumnName].ToString();
+
+                        string rightAngle = "90";
+                        if (!string.IsNullOrEmpty(_rightAngleColumnName) && dtRow[_rightAngleColumnName] != DBNull.Value)
+                            rightAngle = dtRow[_rightAngleColumnName].ToString();
+
+                        partsData.Add(new { Length = length, LeftAngle = leftAngle, RightAngle = rightAngle, Qty = qty });
+                    }
                 }
             }
 
@@ -978,7 +1315,7 @@ namespace LinearCut.Controls
                 });
 
                 // Группируем одинаковые хлысты
-                var groupedBars = result.DetailedBars.GroupBy(b => new { b.StockLength, PartsStr = string.Join(",", b.Parts.Select(p => p.Length)) }).ToList();
+                var groupedBars = result.DetailedBars.GroupBy(b => new { b.StockLength, PartsStr = string.Join(",", b.Parts.Select(p => p.Length).Concat(b.ManualParts ?? new List<double>())) }).ToList();
 
                 foreach (var group in groupedBars)
                 {

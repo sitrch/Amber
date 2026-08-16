@@ -10,7 +10,7 @@ StageFiller/
 ├── App.xaml(.cs)                запуск, ресурсы
 ├── MainWindow.xaml(.cs)        главное окно: файл, правила, кнопка «Результат...»
 ├── ResultWindow.xaml(.cs)      немодальное окно: DataGrid результатов, save/refresh
-├── RuleSetEditWindow.xaml(.cs) редактор набора правил (6 колонок + Popups)
+├── RuleSetEditWindow.xaml(.cs) редактор набора правил (6 колонок; «Наборы» — ComboBox пресетов)
 ├── GroupAssignWindow.xaml(.cs)  окно выбора/создания группы набора правил
 ├── MainViewModel.cs            состояние: файл, SQLite-база, правила, stale-флаг
 ├── Models/
@@ -22,6 +22,7 @@ StageFiller/
     ├── XlsxFastReader.cs       быстрый парсер имён листов (ZIP+XML)
     ├── ExcelService.cs         утилита IsFileLocked; ReadSheet — мёртвый код
     ├── RuleSetStore.cs         JSON-хранилище наборов правил
+    ├── SetConfigStore.cs       JSON-хранилище пресетов (presets.json, см. ниже)
     └── LayoutStore.cs          JSON-хранилище позиций/размеров окон
 ```
 
@@ -65,9 +66,27 @@ StageFiller/
 - `FloorStart`/`FloorEnd` → `floor >= @min AND floor <= @max`
 - `RackStart`/`RackEnd` → `rack >= @min AND rack <= @max`
 - `Placements` → `placement IN (...)`
-- `Sets` → `set_name IN (...)`
+- `PlacementType` → `placement IN ('Стойка'/'Ригель')` — AND с `Placements`
+- `SetPlacementTypes` (из пресета) → `set_name` фильтруется по-наборно:
+  `(set_name = A AND placement IN (типы A)) OR (set_name = B AND ...)` AND глобальный фильтр.
+  Итог для каждого набора = пересечение глобального фильтра размещения с типами набора.
+- `Sets` → `set_name IN (...)` (используется, когда пер-сетовых типов нет)
 
 Результат: `GROUP BY article, name` → `SUM(total)`, `ORDER BY article`.
+
+## Пресеты наборов (presets.json)
+
+Колонка «Наборы» в `RuleSetEditWindow` — выпадающий список пресетов
+(`SetConfigStore` → `presets.json`), а не попап уникальных значений «Набор».
+Пресет = имя + описание + таблица чекбоксов «Набор × (Стойка/Ригель)».
+Применяется свёрткой: `rule.Sets` = активные наборы, `rule.PlacementType` =
+объединение «Стойка»/«Ригель», `rule.SetPlacementTypes` = пер-сетовый маппинг
+«набор → его типы» (пересекается с глобальным фильтром размещения в `RuleFilter`).
+Управление — `PresetsWindow`
+(Добавить/Дублировать/Удалить + ПКМ, автосохранение). Модель — `SetConfig`
+(`Shared/Models/SetConfig.cs`). Кнопка **«Пресеты наборов...»** на главном окне
+(левая панель, секция «Правила») открывает менеджер напрямую; список «Набор»
+для новых пресетов берётся из справочника открытого файла.
 
 ## Фильтр по отгрузке (ResultWindow)
 
@@ -98,11 +117,30 @@ StageFiller/
 
 ## Группы наборов правил
 
-`RuleSets` отображается через `CollectionView` с группировкой по свойству `Group`
-и сортировкой по `Group` + `OrderInGroup`. Серые полосы-заголовки (GroupStyle с
-Expander) позволяют сворачивать группы; состояние сохраняется в `layout.json`
-(ключ `CollapsedGroups`). ПКМ → «Изменить группу...» открывает `GroupAssignWindow`.
-Кнопки ▲▼ перемещают набор внутри группы (меняя `OrderInGroup`).
+`Group` — `/`-путь (`"A/B/C"`, до `RuleSet.MaxGroupDepth` = 3 уровней).
+`RuleSets` отображается через `CollectionView` с **тремя** `PropertyGroupDescription`
+по `Group0`/`Group1`/`Group2`; недостающие уровни дают `RuleSet.NoGroupSentinel`
+и скрываются `DataTrigger`-ом в едином `GroupStyle` (переменная глубина вложенности
+в плоском `DataGrid`). Сортировка — иерархическая (`RuleSetGrouping.CreateComparer`
+по `_groupOrder` для каждого префикса пути + `OrderInGroup`). Состояние свёрнутости
+и порядок сохраняются в `layout.json` (`CollapsedGroups`, `GroupOrder`) полными путями.
+
+> Механика таблицы наборов (drag&drop строк/ветвей, автопрокрутка у краёв,
+> подавление прокрутки при клике, горизонтальный align-left, выделение ветвей,
+> hover-expand) и доменная логика порядка групп (`AssignGroup`/`MoveGroups`/
+> `MoveItems`/`ReparentGroup`/`CanReparent`, path-хелперы) вынесены в общий
+> код проекта `Shared`: `Amber.Shared.UI.RuleSetsGridBehavior` и
+> `Amber.Shared.Services.RuleSetGrouping` — переиспользуются вместе с LinearCut.
+> `MainViewModel` делегирует туда и держит `public static`-forwarders
+> (`PathAtLevel`/`ParentOf`/`DepthOf`/`CanReparent`) для тестов; `MainWindow`
+> держит `RuleSetsGridBehavior` и форвардит XAML-хендлеры грида/заголовков.
+
+Создать подгруппу: выделить наборы → «Изменить группу...» → ввести путь
+(`"A/B/C"`, `NormalizeGroup` ограничивает до `MaxGroupDepth`); пустых веток нет
+(группы выводятся только из данных). Перетаскивание мышью: заголовок ветви на
+другой заголовок → `ReparentGroup` (блокировка циклов и переполнения глубины по
+`CanReparent`); строка-набор на заголовок → смена группы. Кнопки ▲▼ перемещают
+ветвь среди соседей того же родителя или строку внутри группы.
 
 ## Известные ограничения
 

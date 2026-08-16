@@ -13,7 +13,7 @@
 | `CurrentRules` | `ObservableCollection<Rule>` | Правила выбранного RuleSet |
 | `SelectedSheet` | `string` | set → `ImportSheet()` |
 | `SelectedRuleSet` | `RuleSet` | set → заполняет `CurrentRules` |
-| `CollapsedGroups` | `HashSet<string>` | Имена свёрнутых групп (persist в `layout.json`) |
+| `CollapsedGroups` | `HashSet<string>` | Пути свёрнутых групп (persist в `layout.json`) |
 | `IsLoading` | `bool` | Флаг загрузки (привязка к спиннеру) |
 | `StatusText` | `string` | Текст в статус-баре |
 | `IsResultStale` | `bool` | Результат устарел → ResultWindow сереет |
@@ -69,17 +69,26 @@
 
 ## Группы
 
-CollectionView по умолчанию для `RuleSets` настроен в конструкторе: `GroupDescriptions` по свойству `Group`, `CustomSort` — `RuleSetComparer` (порядок групп по `_groupOrder` + `OrderInGroup`). Порядок групп — пользовательский (не алфавитный), персистится в `layout.json` (ключ `GroupOrder`).
+`Group` хранится как `/`-путь (`"A/B/C"`, до `RuleSet.MaxGroupDepth` = 3 уровней).
+CollectionView в конструкторе настраивает **три** `PropertyGroupDescription`
+по `Group0`/`Group1`/`Group2`; недостающие уровни дают `NoGroupSentinel` и
+скрываются `DataTrigger`-ом в `GroupStyle` (вложенность переменной глубины).
+`CustomSort` — `RuleSetComparer`: поблочно по `_groupOrder` для каждого
+префикса пути (`PathAtLevel`) + `OrderInGroup`. `_groupOrder` хранит **все
+префиксы** путей, персистится в `layout.json` (ключ `GroupOrder`);
+`CollapsedGroups` — тоже пути.
 
 | Метод | Описание |
 |-------|----------|
-| `GetGroups() : List<string>` | Существующие имена групп (без пустых) |
+| `GetGroups() : List<string>` | Существующие пути групп (без пустых) |
 | `AddRuleSet(RuleSet)` | Добавляет набор, назначая `OrderInGroup` в конец группы |
-| `AssignGroup(List<RuleSet>, string)` | Назначает группу выбранным наборам (в конец новой группы), обновляет view |
-| `MoveItems(List<RuleSet>, int direction)` | Меняет выделенные наборы местами с соседом в группе (-1 вверх, +1 вниз); работает с мультивыделением как с блоком |
-| `MoveGroups(List<string>, int direction)` | Перемещает выделенные группы целиком (-1 вверх, +1 вниз); порядок сохраняется в `layout.json` (ключ `GroupOrder`) |
-| `SaveCollapsedGroups()` | Сохраняет `CollapsedGroups` в `layout.json` |
-| `LoadCollapsedGroups()` | Загружает `CollapsedGroups` из `layout.json` при старте |
+| `AssignGroup(List<RuleSet>, string path)` | Назначает путь (`NormalizeGroup`) выбранным наборам (в конец), обновляет view |
+| `MoveItems(List<RuleSet>, int direction)` | Меняет выделенные наборы местами с соседом в их группе |
+| `MoveGroups(List<string> paths, int direction)` | Перемещает выделенные ветви среди соседей по тому же родителю (`ParentOf`) |
+| `ReparentGroup(sourcePath, targetParentPath)` | Перенос ветви под другого родителя (drag&drop); переписывает свой и дочерние пути |
+| `CanReparent(sourcePath, targetParentPath, allGroups)` | статический: запрет самопереселения/циклов и переполнения глубины (> `MaxGroupDepth`) |
+| `PathAtLevel(group, level)` / `ParentOf(path)` / `DepthOf(path)` | статические хелперы путей |
+| `SaveCollapsedGroups()` / `LoadCollapsedGroups()` | persist свёрнутых путей в `layout.json` |
 
 ## DI
 

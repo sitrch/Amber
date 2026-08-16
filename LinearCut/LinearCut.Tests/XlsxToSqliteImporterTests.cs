@@ -134,6 +134,37 @@ public class XlsxToSqliteImporterTests
         }
     }
 
+    [Fact]
+    public void Import_TrimsTextValues_ArticleWithSpaces()
+    {
+        // Регрессия: «F50.0703 », «  F50.0703» и «F50.0703» не должны попасть в БД как три артикула —
+        // текст нормализуется (Trim) при импорте.
+        using var fx = new XlsxFx();
+        fx.AddRow(1, headers: new[] { "Артикул", "Длина", "Количество" });
+        fx.AddRow(2, new object[] { "F50.0703 ", 1000, 1 });
+        fx.AddRow(3, new object[] { "  F50.0703", 2000, 2 });
+        fx.AddRow(4, new object[] { "F50.0703", 3000, 3 });
+        var xlsxPath = fx.Save();
+
+        var dbPath = XlsxToSqliteImporter.Import(xlsxPath, "Лист1", LinearCutColumns.Definitions);
+
+        try
+        {
+            using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT DISTINCT article FROM data";
+            using var rdr = cmd.ExecuteReader();
+            Assert.True(rdr.Read());
+            Assert.Equal("F50.0703", rdr["article"]);
+            Assert.False(rdr.Read());
+        }
+        finally
+        {
+            XlsxToSqliteImporter.CleanupDb(dbPath);
+        }
+    }
+
     // --- Матчинг колонок: какие def-колонки реально есть в источнике (без синтетических/пустых) ---
 
     [Fact]
@@ -258,6 +289,44 @@ public class XlsxToSqliteImporterTests
     }
 
     [Fact]
+    public void EnsureDataView_TrimsTextColumns_LeadingAndTrailingSpaces()
+    {
+        // Регрессия: внешняя .sqlite не проходит через Trim импортёра — view тримит текстовые
+        // колонки (ведущие и хвостовые пробелы), иначе «F50.0703» и «  F50.0703 » были бы двумя
+        // артикулами, а «Раскрой»/«Раскрой » — двумя группами. Числовые колонки не трогаются.
+        var dbPath = CreateExternalDb(
+            new[] { "Артикул", "Длина", "Количество", "Группа" },
+            new[]
+            {
+                new object[] { "F50.0703 ", 1000, 1, "Раскрой" },
+                new object[] { "  F50.0703", 2000, 2, "Раскрой " },
+            });
+
+        try
+        {
+            XlsxToSqliteImporter.EnsureDataView(dbPath, LinearCutColumns.Definitions, "Спецификации");
+
+            using var conn = new SqliteConnection($"Data Source={dbPath};Mode=ReadOnly");
+            conn.Open();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT DISTINCT article, \"Группа\" FROM data";
+            using var rdr = cmd.ExecuteReader();
+            Assert.True(rdr.Read());
+            Assert.Equal("F50.0703", rdr["article"]);
+            Assert.Equal("Раскрой", rdr["Группа"]);
+            Assert.False(rdr.Read());
+
+            using var len = conn.CreateCommand();
+            len.CommandText = "SELECT SUM(length) FROM data";
+            Assert.Equal(3000.0, (double)len.ExecuteScalar());
+        }
+        finally
+        {
+            XlsxToSqliteImporter.CleanupDb(dbPath);
+        }
+    }
+
+    [Fact]
     public void EnsureDataView_DoesNotAddMissingOptionalColumns()
     {
         var dbPath = CreateExternalDb(
@@ -324,9 +393,10 @@ public class XlsxToSqliteImporterTests
 
         try
         {
-            XlsxToSqliteImporter.EnsureDataView(dbPath, LinearCutColumns.Definitions, "Спецификации");
+            XlsxToSqliteImporter.EnsureDataView(dbPath, LinearCutColumns.Definitions, "Спецификации",
+                viewName: LinearCutColumns.ViewName);
 
-            var cols = XlsxToSqliteImporter.OrderedColumns(dbPath);
+            var cols = XlsxToSqliteImporter.OrderedColumns(dbPath, LinearCutColumns.ViewName);
             var preview = LinearCut.Services.CutDataQuery.Preview(dbPath, 50, null, cols);
 
             Assert.Equal(headers.Length, preview.Columns.Count);
@@ -409,9 +479,10 @@ public class XlsxToSqliteImporterTests
 
         try
         {
-            XlsxToSqliteImporter.EnsureDataView(dbPath, LinearCutColumns.Definitions, "Спецификации");
+            XlsxToSqliteImporter.EnsureDataView(dbPath, LinearCutColumns.Definitions, "Спецификации",
+                viewName: LinearCutColumns.ViewName);
 
-            var present = XlsxToSqliteImporter.DataColumns(dbPath); // повторное открытие подготовленной БД
+            var present = XlsxToSqliteImporter.DataColumns(dbPath, LinearCutColumns.ViewName); // повторное открытие подготовленной БД
             Assert.Equal(3, present.Count);
 
             var dt = LinearCut.Services.CutDataQuery.ExecuteWithoutRules(dbPath, null, present);

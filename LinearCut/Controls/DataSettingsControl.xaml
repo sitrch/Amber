@@ -55,7 +55,8 @@
                 <StackPanel>
                     <TextBlock Text="Объект:" Margin="0,0,0,5" FontWeight="Bold"/>
                     <ComboBox x:Name="tbObjectName" Height="25" Margin="0,0,0,10" VerticalContentAlignment="Center"
-                              IsEditable="True" StaysOpenOnEdit="True" MaxDropDownHeight="125"/>
+                              IsEditable="True" StaysOpenOnEdit="True" MaxDropDownHeight="250"
+                              IsTextSearchEnabled="False"/>
 
                     <Button x:Name="btnLoad" Content="Открыть файл (.xlsx / .sqlite)" Height="40" Background="AliceBlue" Click="OnOpenFileClick"/>
                     <ComboBox x:Name="cbSheetSelector" Margin="0,5,0,0" Height="30" SelectionChanged="OnSheetSelected"/>
@@ -69,6 +70,7 @@
                             <DataGridTextColumn Header="Обрезка н." Binding="{Binding TrimStart}" Width="80"/>
                             <DataGridTextColumn Header="Обрезка к." Binding="{Binding TrimEnd}" Width="80"/>
                             <DataGridTextColumn Header="Рез" Binding="{Binding CutWidth}" Width="60"/>
+                            <DataGridTextColumn Header="Алгоритм" Binding="{Binding AlgorithmName}" Width="100" IsReadOnly="True"/>
                         </DataGrid.Columns>
                     </DataGrid>
                     <Button x:Name="btnAddPreset" Content="Добавить пресет" Height="28" Width="150" Margin="0,5,0,0" Click="OnAddPreset"/>
